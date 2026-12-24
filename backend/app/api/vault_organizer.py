@@ -4,6 +4,7 @@ No original database schema changes. Do not use as a compliance audit trail.
 """
 from __future__ import annotations
 import json
+import logging
 import re
 import sqlite3
 from contextlib import closing
@@ -14,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from backend.app.api.auth import get_current_user
 from backend.app.api.validation import RecordId
+from backend.app.security.history_seal import append_event
 from backend.app.security.tokens import decode_access_token
 from backend.app.database.user_repository import get_user_by_id
 
@@ -25,7 +27,11 @@ NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$')
 EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'document_deleted', 'document_renamed', 'organization_updated',
           'password_changed', 'signed_out_everywhere', 'password_reset',
           'two_factor_enabled', 'two_factor_disabled',
-          'binary_uploaded', 'binary_downloaded', 'binary_deleted'}
+          'binary_uploaded', 'binary_downloaded', 'binary_deleted',
+          'document_trashed', 'binary_trashed', 'document_restored', 'binary_restored',
+          'document_shared', 'binary_shared', 'share_ended',
+          'document_opened_by_recipient', 'binary_opened_by_recipient',
+          'account_created', 'account_changed', 'account_changed_by_admin'}
 
 
 def _connect(path: Path, *, readonly=False):
@@ -74,7 +80,7 @@ def _owned(document_id, owner_user_id):
     if type(document_id) is not int or document_id < 1:
         raise HTTPException(404, 'Document not found')
     with closing(_connect(MAIN_DB, readonly=True)) as db:
-        record = db.execute('SELECT id,filename FROM owned_documents WHERE id=? AND owner_user_id=?', (document_id,owner_user_id)).fetchone()
+        record = db.execute('SELECT id,filename FROM owned_documents WHERE id=? AND owner_user_id=? AND deleted_at IS NULL', (document_id,owner_user_id)).fetchone()
     if record is None:
         raise HTTPException(404, 'Document not found')
     return dict(record)
@@ -84,8 +90,8 @@ def _insert_event(owner, event, document=None):
     if event not in EVENTS:
         raise ValueError('Invalid event type')
     with closing(_connect(SIDE_DB)) as db, db:
-        db.execute('INSERT INTO vault_events(owner_user_id,document_id,event_type,created_at) VALUES (?,?,?,?)',
-                   (owner,document,event,datetime.now(timezone.utc).isoformat(timespec='seconds')))
+        db.execute('BEGIN IMMEDIATE')
+        append_event(db,owner,document,event,datetime.now(timezone.utc).isoformat(timespec='seconds'))
         if event == 'document_deleted' and document is not None:
             db.execute('DELETE FROM document_organization WHERE document_id=?',(document,))
 
@@ -93,6 +99,15 @@ def _insert_event(owner, event, document=None):
 def record_event(owner, event):
     """Add an event from a local command to the activity history."""
     _insert_event(owner, event)
+
+
+def record_event_safely(owner, event, document=None):
+    """Record an event for work that has already succeeded."""
+    try:
+        _insert_event(owner, event, document)
+    except Exception:
+        # The action is done; reporting it as failed would be misleading.
+        logging.getLogger(__name__).exception('Activity event was not recorded')
 
 
 def _validate_label(label):
@@ -111,7 +126,7 @@ class OrganizationUpdate(BaseModel):
 def snapshot(user=Depends(get_current_user)):
     owner = _owner(user)
     with closing(_connect(MAIN_DB, readonly=True)) as db:
-        rows = db.execute('SELECT id FROM owned_documents WHERE owner_user_id=? ORDER BY id DESC LIMIT 500', (owner,)).fetchall()
+        rows = db.execute('SELECT id FROM owned_documents WHERE owner_user_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 500', (owner,)).fetchall()
         ids = [int(r['id']) for r in rows]
         has_keys = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='encrypted_document_keys'").fetchone() is not None
         encrypted = set()
@@ -153,7 +168,7 @@ def activity(limit:int=Query(30,ge=1,le=100), user=Depends(get_current_user)):
     with closing(_connect(SIDE_DB,readonly=True)) as db:
         events = [dict(r) for r in db.execute('''SELECT id,document_id,event_type,created_at FROM vault_events
                    WHERE owner_user_id=? ORDER BY id DESC LIMIT ?''',(owner,limit))]
-    return {'events':events, 'notice':'Best-effort local audit history; not tamper-resistant or compliance-grade'}
+    return {'events':events, 'notice':'Tamper-evident local history; an administrator can verify it'}
 
 
 def observe_actions(app):
@@ -176,7 +191,7 @@ def observe_actions(app):
         elif path == '/vault/binary/files' and method == 'POST': event='binary_uploaded'
         elif match := re.fullmatch(r'/vault/binary/files/(\d+)(/download)?',path):
             if match[2] and method=='GET': event='binary_downloaded'
-            elif not match[2] and method=='DELETE': event='binary_deleted'
+            elif not match[2] and method=='DELETE': event='binary_trashed'
             document=int(match[1])
         else:
             match = re.fullmatch(r'/documents/(\d+)/encrypted-content',path)
@@ -186,7 +201,7 @@ def observe_actions(app):
             else:
                 match = re.fullmatch(r'/documents/private/(\d+)',path)
                 if match and method in ('DELETE','PATCH'):
-                    event='document_deleted' if method=='DELETE' else 'document_renamed'
+                    event='document_trashed' if method=='DELETE' else 'document_renamed'
                     document=int(match.group(1))
         if event is not None:
             try:

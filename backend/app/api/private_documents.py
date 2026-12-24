@@ -20,11 +20,15 @@ from backend.app.security.upload_validation import (
 
 from pydantic import BaseModel, Field
 
-import os
-from backend.app.security.vault_lifecycle import (
-    CiphertextMissing, EncryptedRenameBlocked, VaultLifecycleError,
-    reject_encrypted_rename, delete_owned_document_and_ciphertext,
+from backend.app.security.malware_scan import (
+    MalwareFound,
+    ScanUnavailable,
+    scan
 )
+from backend.app.security.vault_lifecycle import (
+    EncryptedRenameBlocked, VaultLifecycleError, reject_encrypted_rename,
+)
+from backend.app.database.share_repository import remove_file_shares
 
 from backend.app.api.auth import get_current_user
 from backend.app.api.validation import (
@@ -45,7 +49,7 @@ from backend.app.database.owned_document_repository import (
     list_owned_documents,
     get_owned_document,
     update_owned_document,
-    delete_owned_document,
+    trash_owned_document,
     count_owned_documents
 )
 
@@ -87,6 +91,14 @@ def create_private_document(
             status_code=413,
             detail="File exceeds the 1 MiB limit"
         )
+
+    # Scan before creating a record, so a rejected file leaves nothing behind.
+    try:
+        scan(content, filename)
+    except MalwareFound as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    except ScanUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
 
     try:
         content_fingerprint = fingerprint(content)
@@ -223,36 +235,22 @@ def rename_private_document(
 @router.delete("/{document_id}")
 def remove_private_document(
     document_id: RecordId,
-    discard_missing: bool = Query(default=False),
     user=Depends(get_current_user),
     db_path: Path = Depends(get_private_db_path)
 ):
-    try:
-        deleted = delete_owned_document_and_ciphertext(
-            document_id=document_id,
-            owner_user_id=user["user_id"],
-            db_path=db_path,
-            storage_dir=os.environ.get("SECUREVAULT_UPLOAD_STORAGE_DIR"),
-            discard_missing=discard_missing,
-        )
-    except CiphertextMissing:
-        raise HTTPException(
-            status_code=409,
-            detail="Encrypted file is missing; confirm to remove the record"
-        ) from None
-    except (VaultLifecycleError, ValueError):
-        raise HTTPException(status_code=503, detail="Safe document deletion unavailable") from None
+    """Move a document to the trash. See /vault/trash to restore it."""
 
-
-    if not deleted:
+    if not trash_owned_document(document_id, user["user_id"], db_path):
         raise HTTPException(
             status_code=404,
             detail="Document not found"
         )
 
+    remove_file_shares("document", document_id, user["user_id"], db_path)
+
     return {
         "id": document_id,
-        "message": "Document deleted successfully"
+        "message": "Document moved to trash"
     }
 
 

@@ -22,7 +22,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from backend.app.api.auth import get_current_user
 from backend.app.api.validation import RecordId, SQLITE_MAX_INTEGER
+from backend.app.database.db import add_missing_column
+from backend.app.database.share_repository import remove_file_shares
 from backend.app.security.fingerprints import fingerprint
+from backend.app.security.malware_scan import scan
 from backend.app.security.windows_kek_store import load_protected_kek
 
 API = APIRouter(prefix='/vault/binary', tags=['Encrypted binary documents'])
@@ -57,6 +60,8 @@ def initialize_binary_database(path=BINARY_DB):
             wrapped_dek BLOB,
             created_at TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('pending','ready')))''')
+        add_missing_column(db,'binary_documents','deleted_at','TEXT')
+        add_missing_column(db,'binary_documents','key_id','TEXT')
         db.execute('CREATE INDEX IF NOT EXISTS idx_binary_documents_owner ON binary_documents(owner_id,id DESC)')
 
 
@@ -79,9 +84,14 @@ def _check_storage():
     return root
 
 
-def _kek():
+class BinaryCiphertextMissing(RuntimeError):
+    """The record exists but its encrypted file is gone."""
+
+
+def _kek(key_id=None):
+    """Load the key a record names. Records from older versions name none."""
     key_dir = os.environ.get('SECUREVAULT_UPLOAD_KEK_DIR', '')
-    key_id = os.environ.get('SECUREVAULT_UPLOAD_KEK_ID', '')
+    key_id = key_id or os.environ.get('SECUREVAULT_UPLOAD_KEK_ID', '')
     key = load_protected_kek(Path(key_dir), key_id)['kek']
     if type(key) is not bytes or len(key) != 32:
         raise RuntimeError('Invalid protected demo key')
@@ -153,8 +163,10 @@ def _cipher_path(storage):
 
 def create_binary(*, owner, filename, body):
     media=validate(filename,body)
+    scan(body,filename)
     root=_check_storage()
-    kek=_kek()
+    key_id=os.environ.get('SECUREVAULT_UPLOAD_KEK_ID', '')
+    kek=_kek(key_id)
     storage=secrets.token_hex(16)
     file_path=_cipher_path(storage)
     tmp=file_path.with_name(file_path.name+'.pending')
@@ -173,8 +185,8 @@ def create_binary(*, owner, filename, body):
             with tmp.open('xb') as stream:
                 stream.write(ciphertext);stream.flush();os.fsync(stream.fileno())
             os.replace(tmp,file_path)
-            db.execute("UPDATE binary_documents SET nonce=?,wrap_nonce=?,wrapped_dek=?,status='ready' WHERE id=?",
-                       (nonce,wrap_nonce,wrapped,file_id))
+            db.execute("UPDATE binary_documents SET nonce=?,wrap_nonce=?,wrapped_dek=?,key_id=?,status='ready' WHERE id=?",
+                       (nonce,wrap_nonce,wrapped,key_id,file_id))
             db.commit()
             return {'id':file_id,'filename':filename,'size_bytes':len(body),'media_type':media,'encrypted':True}
         except BaseException:
@@ -199,7 +211,7 @@ def read_binary(*,owner,file_id):
     if not path.is_file() or path.stat().st_size>LIMIT+16:
         raise RuntimeError('Ciphertext unavailable')
     aad=_aad(owner,file_id,row['storage_id'],row['filename'])
-    dek=AESGCM(_kek()).decrypt(row['wrap_nonce'],row['wrapped_dek'],aad+b'|key')
+    dek=AESGCM(_kek(row['key_id'])).decrypt(row['wrap_nonce'],row['wrapped_dek'],aad+b'|key')
     data=AESGCM(dek).decrypt(row['nonce'],path.read_bytes(),aad+b'|file')
     # AES-GCM has already authenticated the content and its context.
     if len(data)!=row['size_bytes']:
@@ -207,7 +219,7 @@ def read_binary(*,owner,file_id):
     return row,data
 
 
-def delete_binary(*,owner,file_id):
+def delete_binary(*,owner,file_id,discard_missing=False):
     root=_check_storage()
     with closing(_open_database(BINARY_DB)) as db:
         db.execute('BEGIN IMMEDIATE')
@@ -216,7 +228,11 @@ def delete_binary(*,owner,file_id):
             db.rollback();return False
         path=_cipher_path(row['storage_id'])
         if not path.is_file():
-            db.rollback(); raise RuntimeError('Ciphertext missing; metadata preserved')
+            if not discard_missing:
+                db.rollback(); raise BinaryCiphertextMissing('Ciphertext missing; metadata preserved')
+            db.execute('DELETE FROM binary_documents WHERE id=? AND owner_id=?',(file_id,owner))
+            db.commit()
+            return True
         staged=path.with_name(path.name+'.deleting')
         if staged.exists():
             db.rollback(); raise RuntimeError('Staged deletion requires review')
@@ -235,8 +251,8 @@ def delete_binary(*,owner,file_id):
 def list_files(user=Depends(get_current_user),limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0,le=SQLITE_MAX_INTEGER)):
     owner=_user(user)
     with closing(_open_database(BINARY_DB,readonly=True)) as db:
-        count=db.execute("SELECT COUNT(*) FROM binary_documents WHERE owner_id=? AND status='ready'",(owner,)).fetchone()[0]
-        rows=db.execute("SELECT id,filename,media_type,size_bytes,sha256,created_at FROM binary_documents WHERE owner_id=? AND status='ready' ORDER BY id DESC LIMIT ? OFFSET ?",(owner,limit,offset)).fetchall()
+        count=db.execute("SELECT COUNT(*) FROM binary_documents WHERE owner_id=? AND status='ready' AND deleted_at IS NULL",(owner,)).fetchone()[0]
+        rows=db.execute("SELECT id,filename,media_type,size_bytes,sha256,created_at FROM binary_documents WHERE owner_id=? AND status='ready' AND deleted_at IS NULL ORDER BY id DESC LIMIT ? OFFSET ?",(owner,limit,offset)).fetchall()
     return {'files':[dict(r) for r in rows],'total':count,'limit':limit,'offset':offset}
 
 
@@ -258,7 +274,7 @@ async def upload_file(request:Request,filename:str=Query(...),user=Depends(get_c
 @API.get('/files/{file_id}/download')
 def download_file(file_id:RecordId,user=Depends(get_current_user)):
     owner=_user(user)
-    if file_id<=0: raise HTTPException(404,'Document not found')
+    if file_id<=0 or vault_files.find_file('binary',owner,file_id) is None: raise HTTPException(404,'Document not found')
     try: row,data=read_binary(owner=owner,file_id=file_id)
     except LookupError: raise HTTPException(404,'Document not found') from None
     except Exception: raise HTTPException(503,'Document recovery unavailable') from None
@@ -268,9 +284,12 @@ def download_file(file_id:RecordId,user=Depends(get_current_user)):
 
 @API.delete('/files/{file_id}')
 def delete_file(file_id:RecordId,user=Depends(get_current_user)):
+    """Move a file to the trash. See /vault/trash to restore or remove it."""
     owner=_user(user)
-    if file_id<=0: raise HTTPException(404,'Document not found')
-    try: removed=delete_binary(owner=owner,file_id=file_id)
-    except Exception: raise HTTPException(503,'Deletion requires operator review') from None
-    if not removed: raise HTTPException(404,'Document not found')
-    return {'deleted':True,'id':file_id}
+    if not vault_files.set_trashed('binary',owner,file_id,True): raise HTTPException(404,'Document not found')
+    remove_file_shares('binary',file_id,owner)
+    return {'trashed':True,'id':file_id}
+
+
+# At the end: vault_files reads this module's settings.
+from backend.app.services import vault_files  # noqa: E402

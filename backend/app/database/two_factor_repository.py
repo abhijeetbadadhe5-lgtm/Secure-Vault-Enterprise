@@ -16,6 +16,7 @@ def get_two_factor(user_id, db_path=DATABASE_PATH):
         row = connection.execute(
             """
             SELECT key_id, nonce, secret, enabled,
+                COALESCE(recovery_key_id, key_id) AS recovery_key_id,
                 (SELECT COUNT(*) FROM user_recovery_codes AS c
                  WHERE c.user_id = t.user_id) AS recovery_codes_left
             FROM user_two_factor AS t WHERE user_id = ?
@@ -39,7 +40,8 @@ def save_pending_secret(
             ON CONFLICT (user_id) DO UPDATE SET
                 key_id = excluded.key_id,
                 nonce = excluded.nonce,
-                secret = excluded.secret
+                secret = excluded.secret,
+                recovery_key_id = NULL
             WHERE enabled = 0
             """,
             (user_id, key_id, nonce, secret)

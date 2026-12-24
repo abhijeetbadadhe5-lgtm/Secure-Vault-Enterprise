@@ -28,7 +28,8 @@ from backend.app.database.session_repository import (
     create_session,
     end_all_sessions,
     end_session,
-    is_session_active
+    is_session_active,
+    renew_session
 )
 from backend.app.database.two_factor_repository import (
     enable_two_factor,
@@ -69,6 +70,7 @@ class PasswordChangeRequest(BaseModel):
 
 
 login_limiter = LoginLimiter()
+MAX_SESSION_SECONDS = 8 * 60 * 60
 
 
 def issue_session_token(user_id, password_hash):
@@ -104,7 +106,7 @@ def second_factor_accepted(user_id, record, code):
 
     return use_recovery_code(
         user_id,
-        two_factor.hash_recovery_code(user_id, code, record["key_id"])
+        two_factor.hash_recovery_code(user_id, code, record["recovery_key_id"])
     )
 
 
@@ -139,6 +141,14 @@ def verify_credentials(
             status_code=401,
             detail="Invalid username or password",
             headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    if user.get("disabled"):
+        # Only someone who knows the password learns this.
+        login_limiter.release(client, credentials.username)
+        raise HTTPException(
+            status_code=403,
+            detail="This account is disabled. Ask an administrator."
         )
 
     record = get_two_factor(user["id"]) if check_second_factor else None
@@ -277,7 +287,7 @@ def get_current_session(
 
     user = get_user_by_id(user_id)
 
-    if user is None:
+    if user is None or user.get("disabled"):
         raise HTTPException(
             status_code=401,
             detail="User account not found",
@@ -287,6 +297,7 @@ def get_current_session(
     return {
         "user_id": user["id"],
         "username": user["username"],
+        "role": user.get("role", "user"),
         "session_id": session_id
     }
 
@@ -298,7 +309,29 @@ def get_current_user(session=Depends(get_current_session)):
     return {
         "message": "PROTECTED ROUTE ACCESS GRANTED",
         "user_id": session["user_id"],
-        "username": session["username"]
+        "username": session["username"],
+        "role": session["role"]
+    }
+
+
+@router.post("/renew")
+def renew(session=Depends(get_current_session)):
+    """Extend a session in use, up to the maximum session age."""
+
+    if not renew_session(
+        session["session_id"], session["user_id"],
+        TOKEN_LIFETIME_SECONDS, MAX_SESSION_SECONDS
+    ):
+        raise HTTPException(
+            status_code=409, detail="Sign in again to continue"
+        )
+
+    return {
+        "access_token": create_access_token(
+            session["user_id"], session["session_id"]
+        ),
+        "token_type": "bearer",
+        "expires_in": TOKEN_LIFETIME_SECONDS
     }
 
 

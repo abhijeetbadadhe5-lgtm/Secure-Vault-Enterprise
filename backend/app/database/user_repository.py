@@ -39,8 +39,9 @@ def register_user(username, password, db_path=DATABASE_PATH):
                 cursor = connection.execute(
                     """
                     INSERT INTO users
-                    (username, password_hash)
-                    VALUES (?, ?)
+                    (username, password_hash, role)
+                    SELECT ?, ?, CASE WHEN EXISTS (SELECT 1 FROM users)
+                        THEN 'user' ELSE 'admin' END
                     """,
                     (username, hashed_password)
                 )
@@ -72,7 +73,7 @@ def authenticate_user(
 
         row = connection.execute(
             """
-            SELECT id, username, password_hash
+            SELECT id, username, password_hash, disabled
             FROM users
             WHERE username = ?
             """,
@@ -89,7 +90,8 @@ def authenticate_user(
         return {
             "id": row["id"],
             "username": row["username"],
-            "password_hash": row["password_hash"]
+            "password_hash": row["password_hash"],
+            "disabled": bool(row["disabled"])
         }
 
 
@@ -171,6 +173,52 @@ def reset_password(username, new_password, db_path=DATABASE_PATH):
         return row[0]
 
 
+def list_accounts(db_path=DATABASE_PATH):
+    """Return what an administrator may see: never hashes or files."""
+
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            """
+            SELECT id, username, role, disabled,
+                EXISTS (SELECT 1 FROM user_two_factor AS t
+                        WHERE t.user_id = users.id AND enabled) AS two_factor
+            FROM users ORDER BY username
+            """
+        )
+        return [
+            {**row, "disabled": bool(row["disabled"]),
+             "two_factor": bool(row["two_factor"])}
+            for row in map(dict, rows)
+        ]
+
+
+def update_account(user_id, role=None, disabled=None, db_path=DATABASE_PATH):
+    """Change role or status; disabling ends the account's sessions."""
+
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        changed = connection.execute(
+            """
+            UPDATE users SET role = COALESCE(?, role),
+                disabled = COALESCE(?, disabled)
+            WHERE id = ?
+            """,
+            (role, disabled, user_id)
+        ).rowcount == 1
+
+        if connection.execute(
+            "SELECT 1 FROM users WHERE role = 'admin' AND disabled = 0"
+        ).fetchone() is None:
+            raise ValueError("The vault needs one active administrator.")
+
+        if disabled:
+            connection.execute(
+                "DELETE FROM user_sessions WHERE user_id = ?", (user_id,)
+            )
+
+        return changed
+
+
 def get_user_by_id(user_id, db_path=DATABASE_PATH):
     """Retrieve a user without exposing the password hash."""
 
@@ -182,7 +230,7 @@ def get_user_by_id(user_id, db_path=DATABASE_PATH):
 
         row = connection.execute(
             """
-            SELECT id, username
+            SELECT id, username, role, disabled
             FROM users
             WHERE id = ?
             """,

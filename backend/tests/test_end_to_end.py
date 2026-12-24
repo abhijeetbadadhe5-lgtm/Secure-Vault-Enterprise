@@ -12,10 +12,16 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
+from backend.app.core.env_file import read_env_file
 from backend.app.security import two_factor
+from backend.app.security.history_seal import (
+    seal_existing_history,
+    verify_history
+)
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -29,12 +35,25 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def remove_folder(path):
+    """Delete a folder, waiting for the stopped server to let go of it."""
+
+    deadline = time.monotonic() + 15
+
+    while True:
+        try:
+            return shutil.rmtree(path)
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+
+
 class TestEndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.root = Path(temp.name)
+        cls.root = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(remove_folder, cls.root)
 
         for folder in ("backend", "frontend"):
             shutil.copytree(
@@ -144,7 +163,7 @@ class TestEndToEnd(unittest.TestCase):
         events = self.http.get(
             "/vault/organize/activity", headers=self.alice).json()["events"]
         self.assertLessEqual(
-            {"binary_uploaded", "binary_downloaded", "binary_deleted"},
+            {"binary_uploaded", "binary_downloaded", "binary_trashed"},
             {event["event_type"] for event in events}
         )
 
@@ -182,7 +201,10 @@ class TestEndToEnd(unittest.TestCase):
             ).fetchone()
         (self.root / f"runtime/encrypted-files/{storage_id}.svenc").unlink()
 
-        url = f"/documents/private/{document_id}"
+        self.assertEqual(self.http.delete(
+            f"/documents/private/{document_id}", headers=self.alice
+        ).status_code, 200)
+        url = f"/vault/trash/document/{document_id}"
         self.assertEqual(
             self.http.delete(url, headers=self.alice).status_code, 409)
         self.assertEqual(self.http.delete(
@@ -284,6 +306,275 @@ class TestEndToEnd(unittest.TestCase):
             "/vault/organize/activity", headers=fresh).json()["events"]
         self.assertIn(
             "password_changed", [event["event_type"] for event in events])
+
+    def upload_binary(self, headers, name="a.pdf"):
+        content = f"%PDF-1.4 {name} %%EOF".encode()
+        response = self.http.post(
+            "/vault/binary/files", params={"filename": name},
+            headers=headers | BINARY, content=content)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["id"], content
+
+    def events(self, headers):
+        return [event["event_type"] for event in self.http.get(
+            "/vault/organize/activity?limit=100", headers=headers
+        ).json()["events"]]
+
+    def run_module(self, name):
+        return subprocess.run(
+            [sys.executable, "-m", name], cwd=self.root, env=self.env,
+            capture_output=True, text=True, timeout=60)
+
+    def test_trash_restore_and_permanent_delete(self):
+        text_id = self.upload_text("bin.txt", "keep me")
+        file_id, content = self.upload_binary(self.alice, "bin.pdf")
+        cases = (
+            ("document", text_id, f"/documents/private/{text_id}",
+             f"/documents/{text_id}/encrypted-content", b"keep me"),
+            ("binary", file_id, f"/vault/binary/files/{file_id}",
+             f"/vault/binary/files/{file_id}/download", content)
+        )
+        for kind, item, remove, read, expected in cases:
+            with self.subTest(kind=kind):
+                trash = f"/vault/trash/{kind}/{item}"
+                get = lambda url, who=self.alice: self.http.get(
+                    url, headers=who)
+                # Permanent deletion only works from the trash.
+                self.assertEqual(self.http.delete(
+                    trash, headers=self.alice).status_code, 404)
+                self.assertEqual(self.http.delete(
+                    remove, headers=self.bob).status_code, 404)
+                self.assertEqual(self.http.delete(
+                    remove, headers=self.alice).status_code, 200)
+                self.assertEqual(get(read).status_code, 404)
+                self.assertIn((kind, item), [
+                    (i["kind"], i["id"])
+                    for i in get("/vault/trash").json()["items"]])
+                self.assertEqual(
+                    get("/vault/trash", self.bob).json()["items"], [])
+                for method in ("POST", "DELETE"):
+                    url = trash + ("/restore" if method == "POST" else "")
+                    self.assertEqual(self.http.request(
+                        method, url, headers=self.bob).status_code, 404)
+
+                self.assertEqual(self.http.post(
+                    f"{trash}/restore", headers=self.alice).status_code, 200)
+                self.assertEqual(get(read).content, expected)
+
+                self.http.delete(remove, headers=self.alice)
+                self.assertEqual(self.http.delete(
+                    trash, headers=self.alice).status_code, 200)
+                self.assertEqual(self.http.post(
+                    f"{trash}/restore", headers=self.alice).status_code, 404)
+
+    def share(self, kind, file_id, username="bob", headers=None, hours=1):
+        return self.http.post(
+            "/vault/shares", headers=headers or self.alice,
+            json={"kind": kind, "file_id": file_id,
+                  "username": username, "hours": hours})
+
+    def test_shares_are_read_only_and_end(self):
+        text_id = self.upload_text("shared.txt", "for bob")
+        file_id, content = self.upload_binary(self.alice, "shared.pdf")
+
+        for kind, item, expected in (
+            ("document", text_id, b"for bob"), ("binary", file_id, content)
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.share(
+                    kind, item, headers=self.bob, username="alice"
+                ).status_code, 404)
+                for name in ("alice", "nobody"):
+                    self.assertEqual(
+                        self.share(kind, item, name).status_code, 404)
+                for hours in (0, 10_000):
+                    self.assertEqual(self.share(
+                        kind, item, hours=hours).status_code, 422)
+
+                share_id = self.share(kind, item).json()["id"]
+                url = f"/vault/shares/{share_id}/download"
+                self.assertEqual(self.http.get(
+                    url, headers=self.bob).content, expected)
+                self.assertEqual(self.http.get(
+                    url, headers=self.alice).status_code, 404)
+                received = self.http.get(
+                    "/vault/shares", headers=self.bob).json()["received"]
+                self.assertIn(share_id, [s["id"] for s in received])
+                self.assertIn(
+                    f"{kind}_opened_by_recipient", self.events(self.alice))
+
+                # Sharing gives no way to change or delete the original.
+                remove = (f"/documents/private/{item}" if kind == "document"
+                          else f"/vault/binary/files/{item}")
+                self.assertEqual(self.http.delete(
+                    remove, headers=self.bob).status_code, 404)
+
+                with self.database() as db, db:
+                    db.execute("UPDATE file_shares SET expires_at = 1 "
+                               "WHERE id = ?", (share_id,))
+                self.assertEqual(self.http.get(
+                    url, headers=self.bob).status_code, 404)
+
+                share_id = self.share(kind, item).json()["id"]
+                url = f"/vault/shares/{share_id}/download"
+                self.assertEqual(self.http.delete(
+                    f"/vault/shares/{share_id}", headers=self.alice
+                ).status_code, 204)
+                self.assertEqual(self.http.get(
+                    url, headers=self.bob).status_code, 404)
+
+                # Trashing ends shares; restoring does not bring them back.
+                share_id = self.share(kind, item).json()["id"]
+                self.http.delete(remove, headers=self.alice)
+                self.http.post(f"/vault/trash/{kind}/{item}/restore",
+                               headers=self.alice)
+                self.assertEqual(self.http.get(
+                    f"/vault/shares/{share_id}/download", headers=self.bob
+                ).status_code, 404)
+
+    def test_admin_manages_accounts_but_not_files(self):
+        me = lambda who: self.http.get("/auth/me", headers=who).json()
+        self.assertEqual(me(self.alice)["role"], "admin")
+        self.assertEqual(me(self.bob)["role"], "user")
+        for path in ("/admin/users", "/admin/history-check"):
+            self.assertEqual(
+                self.http.get(path, headers=self.bob).status_code, 403)
+            self.assertEqual(self.http.get(path).status_code, 401)
+
+        def create(password, new_password=PASSWORD):
+            return self.http.post("/admin/users", headers=self.alice, json={
+                "username": "heidi", "new_password": new_password,
+                "password": password})
+
+        self.assertEqual(create("wrong").status_code, 403)
+        self.assertEqual(create(PASSWORD, "short").status_code, 422)
+        created = create(PASSWORD)
+        self.assertEqual(created.status_code, 201, created.text)
+        heidi = self.sign_in("heidi")
+        self.assertEqual(me(heidi)["role"], "user")
+        file_id, _ = self.upload_binary(heidi)
+        self.assertEqual(self.http.get(
+            f"/vault/binary/files/{file_id}/download", headers=self.alice
+        ).status_code, 404)
+
+        def change(user_id, headers=self.alice, **values):
+            return self.http.patch(
+                f"/admin/users/{user_id}", headers=headers,
+                json={"password": PASSWORD} | values).status_code
+
+        user_id = created.json()["id"]
+        self.assertEqual(change(user_id, heidi, role="admin"), 403)
+        self.assertEqual(change(me(self.alice)["user_id"], disabled=True), 409)
+        self.assertEqual(change(user_id, disabled=True), 200)
+        self.assertEqual(self.me(heidi), 401)
+        blocked = self.http.post("/auth/token", json={
+            "username": "heidi", "password": PASSWORD})
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(change(user_id, disabled=False, role="admin"), 200)
+        self.assertEqual(self.http.get(
+            "/admin/users", headers=self.sign_in("heidi")).status_code, 200)
+        self.assertEqual(change(user_id, role="user"), 200)
+
+        listing = self.http.get("/admin/users", headers=self.alice)
+        self.assertNotIn("argon2", listing.text)
+        self.assertTrue(self.http.get(
+            "/admin/history-check", headers=self.alice).json()["intact"])
+
+    def test_session_renewal_has_a_limit(self):
+        session, _ = self.add_account("ivan")
+        renewed = self.http.post("/auth/renew", headers=session)
+        self.assertEqual(renewed.status_code, 200, renewed.text)
+        fresh = {"Authorization": f"Bearer {renewed.json()['access_token']}"}
+        self.assertEqual(self.me(fresh), 200)
+        with self.database() as db, db:
+            db.execute(
+                "UPDATE user_sessions SET started_at = started_at - 28800 "
+                "WHERE user_id = (SELECT id FROM users "
+                "WHERE username = 'ivan')")
+        self.assertEqual(
+            self.http.post("/auth/renew", headers=fresh).status_code, 409)
+        self.http.post("/auth/logout", headers=fresh)
+        self.assertEqual(
+            self.http.post("/auth/renew", headers=fresh).status_code, 401)
+
+    def test_history_check_detects_changes(self):
+        self.create()
+        intact = self.run_module("backend.verify_history")
+        self.assertEqual(intact.returncode, 0, intact.stderr)
+        source = self.root / "backend/data/vault_organization.db"
+        key = read_env_file(self.root / ".env")["SECUREVAULT_FINGERPRINT_KEY"]
+        changes = (
+            "UPDATE vault_events SET event_type = 'binary_deleted' "
+            "WHERE id = 1",
+            "DELETE FROM vault_events WHERE id = 1",
+            "DELETE FROM vault_events WHERE id = "
+            "(SELECT MAX(id) FROM vault_events)",
+            "UPDATE vault_events SET owner_user_id = 99, mac = NULL "
+            "WHERE id = 2",
+            "DELETE FROM vault_history_head"
+        )
+        with patch.dict(os.environ, {"SECUREVAULT_FINGERPRINT_KEY": key}):
+            for number, change in enumerate(changes):
+                with self.subTest(change=change):
+                    copy = self.root / f"history-{number}.db"
+                    with closing(sqlite3.connect(source)) as old, \
+                            closing(sqlite3.connect(copy)) as new:
+                        old.backup(new)
+                        self.assertTrue(verify_history(copy)["intact"])
+                        with new:
+                            new.execute(change)
+                    self.assertFalse(verify_history(copy)["intact"])
+                    # Starting the app again must not hide the change.
+                    seal_existing_history(copy, key)
+                    self.assertFalse(verify_history(copy)["intact"])
+
+    def test_key_rotation_keeps_everything_readable(self):
+        judy, _ = self.add_account("judy")
+        file_id, content = self.upload_binary(judy, "judy.pdf")
+        text_id = self.upload_text("rotate.txt", "still here")
+        self.http.delete(f"/documents/private/{text_id}", headers=self.alice)
+        setup = self.http.post(
+            "/auth/two-factor/setup", headers=judy,
+            json={"password": PASSWORD}).json()
+        secret = base64.b32decode(setup["secret"])
+        step = int(time.time()) // 30
+        codes = self.http.post(
+            "/auth/two-factor/enable", headers=judy,
+            json={"code": two_factor.code_for_step(secret, step)}
+        ).json()["recovery_codes"]
+        # A record from before key names were stored.
+        with closing(sqlite3.connect(
+            self.root / "backend/data/vault_binary.db"
+        )) as db, db:
+            db.execute("UPDATE binary_documents SET key_id = NULL "
+                       "WHERE id = ?", (file_id,))
+        old = read_env_file(self.root / ".env")
+
+        result = self.run_module("backend.rotate_key")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        new = read_env_file(self.root / ".env")
+        self.assertEqual(
+            {k for k in old if old[k] != new[k]},
+            {"SECUREVAULT_UPLOAD_KEK_ID"})
+        with self.database() as db:
+            self.assertEqual(
+                {row[0] for row in db.execute(
+                    "SELECT key_id FROM encrypted_document_keys "
+                    "UNION SELECT key_id FROM user_two_factor")},
+                {new["SECUREVAULT_UPLOAD_KEK_ID"]})
+
+        self.assertEqual(self.http.get(
+            f"/vault/binary/files/{file_id}/download", headers=judy
+        ).content, content)
+        self.http.post(f"/vault/trash/document/{text_id}/restore",
+                       headers=self.alice)
+        self.assertEqual(self.http.get(
+            f"/documents/{text_id}/encrypted-content", headers=self.alice
+        ).text, "still here")
+        for code in (two_factor.code_for_step(secret, step + 1), codes[0]):
+            self.assertEqual(self.http.post("/auth/token", json={
+                "username": "judy", "password": PASSWORD, "code": code
+            }).status_code, 200)
 
     def reset_password(self, username, password, *options):
         return subprocess.run(

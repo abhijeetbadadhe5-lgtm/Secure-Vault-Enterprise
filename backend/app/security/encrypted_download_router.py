@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from backend.app.api.validation import RecordId
+from backend.app.database.owned_document_repository import is_trashed
 from backend.app.security.dpapi_document_reader import (
     DocumentRecoveryError,
     read_document_with_dpapi,
@@ -30,6 +31,9 @@ def create_jwt_encrypted_download_router(*, db_path, storage_dir, key_directory)
             raise HTTPException(status_code=404, detail="Document not found")
         if type(authenticated_owner_id) is not int or authenticated_owner_id <= 0:
             raise HTTPException(status_code=401, detail="Authentication required")
+
+        if is_trashed(document_id, db_path):
+            raise HTTPException(status_code=404, detail="Document not found")
 
         try:
             plaintext = read_document_with_dpapi(

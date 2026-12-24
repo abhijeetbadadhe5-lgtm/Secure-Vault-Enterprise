@@ -56,10 +56,10 @@ def generate_secret():
     return os.urandom(20)
 
 
-def encrypt_secret(user_id, secret):
+def encrypt_secret(user_id, secret, key_id=None):
     """Return (key_id, nonce, encrypted secret)."""
 
-    key_id = os.environ.get("SECUREVAULT_UPLOAD_KEK_ID", "")
+    key_id = key_id or os.environ.get("SECUREVAULT_UPLOAD_KEK_ID", "")
     nonce = os.urandom(12)
     key = _derive(_load_kek(key_id), b"secret")
 

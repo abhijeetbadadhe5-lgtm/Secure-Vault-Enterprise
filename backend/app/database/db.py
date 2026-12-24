@@ -10,6 +10,29 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 DATABASE_PATH = BACKEND_DIR / "data" / "securevault.db"
 
 
+def add_missing_column(connection, table, column, declaration):
+    """Upgrade an older table in place. Returns whether it was changed."""
+
+    columns = {
+        row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+    }
+
+    if column in columns:
+        return False
+
+    try:
+        connection.execute(
+            f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+        )
+    except sqlite3.OperationalError as error:
+        # Another process added it between the check and the change.
+        if "duplicate column" not in str(error):
+            raise
+        return False
+
+    return True
+
+
 def initialize_database(db_path=DATABASE_PATH):
     """Create the document database and table."""
 
@@ -68,3 +91,35 @@ def initialize_database(db_path=DATABASE_PATH):
                     PRIMARY KEY (user_id, code_hash)
                 )
             """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS file_shares (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL CHECK(kind IN ('document', 'binary')),
+                    file_id INTEGER NOT NULL,
+                    owner_id INTEGER NOT NULL REFERENCES users(id),
+                    recipient_id INTEGER NOT NULL REFERENCES users(id),
+                    expires_at INTEGER NOT NULL,
+                    UNIQUE (kind, file_id, recipient_id)
+                )
+            """)
+
+            add_missing_column(
+                connection, "users", "disabled", "INTEGER NOT NULL DEFAULT 0"
+            )
+            add_missing_column(
+                connection, "user_sessions", "started_at",
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+            add_missing_column(
+                connection, "user_two_factor", "recovery_key_id", "TEXT"
+            )
+
+            if add_missing_column(
+                connection, "users", "role", "TEXT NOT NULL DEFAULT 'user'"
+            ):
+                # The first account was created by whoever set up the vault.
+                connection.execute(
+                    "UPDATE users SET role = 'admin' "
+                    "WHERE id = (SELECT MIN(id) FROM users)"
+                )

@@ -4,6 +4,7 @@ from contextlib import closing
 
 from backend.app.database.db import (
     DATABASE_PATH,
+    add_missing_column,
     initialize_database
 )
 
@@ -29,6 +30,9 @@ def initialize_owned_documents(db_path=DATABASE_PATH):
                         REFERENCES users(id)
                 )
             """)
+            add_missing_column(
+                connection, "owned_documents", "deleted_at", "TEXT"
+            )
 
 
 
@@ -139,7 +143,7 @@ def list_owned_documents(
             """
             SELECT *
             FROM owned_documents
-            WHERE owner_user_id = ?
+            WHERE owner_user_id = ? AND deleted_at IS NULL
             ORDER BY id ASC
             LIMIT ? OFFSET ?
             """,
@@ -165,7 +169,7 @@ def get_owned_document(
         row = connection.execute(
             """
             SELECT * FROM owned_documents
-            WHERE id = ? AND owner_user_id = ?
+            WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL
             """,
             (document_id, owner_user_id)
         ).fetchone()
@@ -191,12 +195,41 @@ def update_owned_document(
                 """
                 UPDATE owned_documents
                 SET filename = ?
-                WHERE id = ? AND owner_user_id = ?
+                WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL
                 """,
                 (new_filename, document_id, owner_user_id)
             )
 
             return cursor.rowcount > 0
+
+
+def trash_owned_document(
+    document_id,
+    owner_user_id,
+    db_path=DATABASE_PATH
+):
+    """Hide a record without removing it or its encrypted file."""
+
+    initialize_owned_documents(db_path)
+
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        return connection.execute(
+            """
+            UPDATE owned_documents
+            SET deleted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+            WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL
+            """,
+            (document_id, owner_user_id)
+        ).rowcount == 1
+
+
+def is_trashed(document_id, db_path=DATABASE_PATH):
+    with closing(sqlite3.connect(db_path)) as connection:
+        return connection.execute(
+            "SELECT 1 FROM owned_documents "
+            "WHERE id = ? AND deleted_at IS NOT NULL",
+            (document_id,)
+        ).fetchone() is not None
 
 
 def delete_owned_document(
@@ -237,7 +270,7 @@ def count_owned_documents(
             """
             SELECT COUNT(*)
             FROM owned_documents
-            WHERE owner_user_id = ?
+            WHERE owner_user_id = ? AND deleted_at IS NULL
             """,
             (owner_user_id,)
         ).fetchone()

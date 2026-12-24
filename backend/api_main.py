@@ -144,6 +144,13 @@ from backend.app.api.vault_organizer import router as vault_organizer_router, ob
 app.include_router(vault_organizer_router)
 vault_observe_actions(app)
 
+from backend.app.api.vault_admin import router as vault_admin_router
+from backend.app.api.vault_trash import router as vault_trash_router
+from backend.app.api.vault_sharing import router as vault_sharing_router
+app.include_router(vault_admin_router)
+app.include_router(vault_trash_router)
+app.include_router(vault_sharing_router)
+
 
 # SECUREVAULT BATCH 3 (ISOLATED DEMO)
 # Register the new binary routes only after existing Windows ACL / SID / KEK guards pass.

@@ -72,7 +72,7 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 | 🔐 Authenticated encryption | AES-256-GCM file encryption primitives | Encryption and authentication are combined |
 | 🗝️ Key hierarchy | Data-key wrapping and protected KEK storage | Windows DPAPI-backed key store |
 | 🧾 Integrity checks | Keyed SHA-256 content fingerprints and validation helpers | Hashing is separate from encryption |
-| 📄 File validation | Structural checks for supported document/image formats | Not malware scanning |
+| 📄 File validation | Structural checks, then a scan by the host's antivirus | Uses Windows AMSI; needs an active antivirus |
 | 🚦 Safe activation | Preflight checks before encrypted routes are registered | Disabled until setup has run |
 
 > **Important distinction:** files are encrypted by the server before they are stored. This is not end-to-end encryption: the server handles the plaintext during upload and download.
@@ -92,13 +92,16 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 ### Security design highlights
 
 - **Argon2id password hashing:** passwords are verified against stored hashes rather than stored as plaintext.
-- **JWT Bearer authentication:** tokens use HS256, include an issuer and expiry, and have a configured 15-minute lifetime.
+- **JWT Bearer authentication:** tokens use HS256, include an issuer and expiry, and last 15 minutes. The dashboard renews a session in use, up to 8 hours after sign-in.
 - **AES-256-GCM:** authenticated encryption detects changes to ciphertext, authentication tags, keys, or associated context.
 - **Owner-bound context:** encryption metadata can bind content to a document owner and filename or storage identifier.
 - **Windows DPAPI:** a 256-bit KEK is protected for the current Windows user. A protected key file is not a portable substitute for a secure key backup.
 - **Keyed fingerprints:** the database stores HMAC-SHA-256 values, so a copied database cannot be used to test guesses about file content.
 - **Login protection:** 5 failed attempts per account and 20 per client in 15 minutes; new passwords need at least 12 characters. Counters are in memory and reset on restart.
 - **Two-factor sign-in:** optional authenticator-app codes, each accepted once. Secrets are encrypted with a key derived from the protected KEK. Ten one-time recovery codes are stored only as keyed hashes.
+- **Roles:** the first account is the administrator. Administrators create, disable and promote accounts, and must confirm with their password. They cannot open other users' files.
+- **Sharing:** a user can share a file read-only with one other account for 1 hour to 30 days. The owner sees when it is opened. Moving the file to the trash ends its shares.
+- **Tamper-evident history:** activity records form an HMAC chain, so editing or removing them in the database is detected. It cannot detect changes by someone who also has the `.env` key, or a whole database restored from an older copy.
 - **Server-side sessions:** each token belongs to a session that ends on sign-out. Changing the password ends all other sessions.
 - **Browser protections:** the dashboard keeps its access token in tab memory and UI responses set controls such as `Cache-Control: no-store`, `X-Content-Type-Options`, and a Content Security Policy.
 
@@ -134,7 +137,7 @@ flowchart TB
 - DPAPI protection is tied to the Windows user and machine context. Plan and test key recovery before moving data to another machine or account.
 - JWT signing secrets must be generated and stored outside source control.
 - SHA-256 alone does not authenticate a file. Use authenticated encryption or a trusted signature when authenticity is required.
-- File-extension and structural validation do not replace malware scanning or content-disarm-and-reconstruction.
+- Malware scanning relies on the antivirus active on the host. Without one, Windows reports every file as clean. No scanner catches everything.
 - The project has not undergone an independent penetration test or formal cryptographic review.
 
 ## Architecture
@@ -233,6 +236,26 @@ On the computer that hosts the vault, run:
 
 This sets a new password and signs the account out everywhere. Its files stay readable. Two-factor sign-in stays on; add `--remove-two-factor` if the authenticator app and recovery codes are lost too. Anyone who can run commands as the vault's Windows account can do this, so protect that account.
 
+### Replace the encryption key
+
+Stop the app, then run:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.rotate_key
+~~~
+
+Every file key is wrapped again with a new key, and the command then checks that each file opens. Make a new key backup afterwards. Old key files are kept, because earlier backups and unused recovery codes still need them.
+
+### Check the activity history
+
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.verify_history
+~~~
+
+### Update an existing vault
+
+Back up the vault, update the code, install `requirements.txt` again and start the app. Databases are upgraded on start. The oldest account becomes the administrator.
+
 ## Encrypted-storage configuration
 
 `setup_vault` writes these settings to `.env`. Without them, encrypted routes stay disabled.
@@ -274,7 +297,7 @@ To recover on a new account or computer:
 
 Restore decrypts every file and reports any that do not open. Run `python -m backend.key_backup check` at any time to repeat that test.
 
-File checks are structural validation, **not antivirus or malware scanning**.
+Uploads get structural checks and are then scanned in memory through Windows AMSI by the antivirus on the host. If no antivirus is active, **nothing is detected**.
 
 ## API overview
 
@@ -286,10 +309,15 @@ File checks are structural validation, **not antivirus or malware scanning**.
 | POST | `/auth/password` | Change password, end all sessions and return a new token | Bearer token and current password |
 | GET | `/auth/two-factor` | Two-factor status and recovery codes left | Bearer token |
 | POST | `/auth/two-factor/setup`, `/enable`, `/disable` | Turn two-factor sign-in on or off | Bearer token, plus password or code |
+| POST | `/auth/renew` | Extend a session in use, at most 8 hours after sign-in | Bearer token |
+| GET / POST / DELETE | `/vault/trash` | List, restore or permanently delete trashed files | Bearer token |
+| GET / POST / DELETE | `/vault/shares` | Share files read-only until a deadline | Bearer token |
+| GET / POST / PATCH | `/admin/users` | Manage accounts | Administrator |
+| GET | `/admin/history-check` | Verify the activity history | Administrator |
 | POST | `/auth/logout` | End the current session | Bearer token |
 | POST | `/auth/logout-all` | End every session of the account | Bearer token |
 | GET / POST | `/documents/private` | List owned document metadata / create a metadata record | Bearer token |
-| GET / PATCH / DELETE | `/documents/private/{document_id}` | Read, rename, or delete an owned document record | Bearer token |
+| GET / PATCH / DELETE | `/documents/private/{document_id}` | Read, rename, or move an owned document to the trash | Bearer token |
 | POST | `/documents/private/upload/check` | Validate a text upload without storing it | Bearer token |
 | GET | `/vault` | Serve the browser dashboard | Public UI shell |
 | GET | `/vault/status` | Report whether guarded encrypted upload was registered | Public capability flag |
@@ -312,14 +340,15 @@ This is a local development project. It makes no production-readiness, complianc
 ## Roadmap
 
 - [x] Portable, passphrase-protected key backup with a tested restore procedure
-- [ ] Key rotation
+- [x] Key rotation
 - [x] Change password, sign-out on the server and sign-out everywhere
 - [x] Local reset command for a forgotten account password
 - [x] Two-factor sign-in with an authenticator app and recovery codes
-- [ ] Administrator and user roles
-- [ ] Trash with restore, and version history
-- [ ] Secure sharing with expiry
-- [ ] Malware scanning and a tamper-evident audit log
+- [x] Administrator and user roles
+- [x] Trash with restore
+- [x] Secure sharing with expiry
+- [x] Malware scanning and a tamper-evident activity history
+- [ ] Version history
 - [ ] Independent security review before any production deployment
 
 ## Screenshots
@@ -352,7 +381,7 @@ The separate PDF, Word, Excel, and image upload interface, with an empty binary-
 
 ### Activity and security
 
-Recent demo events and current-tab feedback. This history is best effort and is not a tamper-proof compliance audit.
+Recent demo events and current-tab feedback. This history is tamper-evident, but it is not a certified compliance audit.
 
 ![SecureVault activity and security panel](docs/screenshots/07-activity-security.jpg)
 

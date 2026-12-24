@@ -29,6 +29,7 @@ from backend.app.security.encrypted_upload_identity_guard import (
     read_current_process_sid
 )
 from backend.app.security.fingerprints import upgrade_fingerprints
+from backend.app.security.history_seal import seal_existing_history
 from backend.app.security.key_wrapping import generate_kek
 from backend.app.security.windows_kek_store import (
     get_protected_key_path,
@@ -249,6 +250,11 @@ def prepare_vault(root=PROJECT_ROOT, backup=None):
     # Settle the key first: a failure must not leave new settings behind.
     prepare_key(key_dir, settings["SECUREVAULT_UPLOAD_KEK_ID"], data_dir)
     write_settings(env_path, settings, sid)
+
+    seal_existing_history(
+        data_dir / "vault_organization.db",
+        settings["SECUREVAULT_FINGERPRINT_KEY"]
+    )
 
     for database in (main_db, data_dir / "vault_binary.db"):
         upgrade_fingerprints(

@@ -8,6 +8,7 @@ import argparse
 import uvicorn
 
 from backend.app.core.env_file import ENV_PATH, load_env_file
+from backend.setup_vault import prepare_vault
 
 
 def main():
@@ -22,6 +23,12 @@ def main():
         )
 
     load_env_file()
+
+    # Upgrade databases created by an older version. Changes nothing else.
+    try:
+        prepare_vault()
+    except (RuntimeError, ValueError, OSError) as error:
+        raise SystemExit(f"Start stopped: {error}") from None
 
     print(f"Dashboard: http://127.0.0.1:{options.port}/vault")
 

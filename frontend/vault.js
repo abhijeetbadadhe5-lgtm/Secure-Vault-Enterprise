@@ -42,7 +42,7 @@
   }
   const json = async (path, opts = {}) => (await api(path, opts)).json();
   function logout(silent = false) {
-    token = null; owner = null; documents = []; selected = null; page = 0;
+    token = null; owner = null; documents = []; clearVaultLists(); selected = null; page = 0;
     $('password').value = ''; $('passwordForm').reset(); clearTwoFactor(); $('loginCode').value = ''; $('codeRow').hidden = true; $('loginPanel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
     $('count').textContent = '—'; $('totalBytes').textContent = '—'; $('visibleCount').textContent = '—';
     $('documents').replaceChildren(); activity.length = 0; $('activityList').replaceChildren();
@@ -66,10 +66,106 @@
     $('passwordButton').disabled = true;
     try {
       const data = await json('/auth/password', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({current_password:$('currentPassword').value,new_password:$('newPassword').value}) });
-      token = data.access_token; $('passwordForm').reset();
+      token = data.access_token; renewedAt = Date.now(); $('passwordForm').reset();
       await loadActivity(); show('Password changed. Other sessions were signed out.');
     } catch (error) { show(error.message, true); }
     finally { $('passwordButton').disabled = false; }
+  }
+  const postJson = (path, body, method = 'POST') => json(path, { method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+  // Keep a session alive only while someone is using the page.
+  let renewedAt = 0, lastInput = 0;
+  for (const type of ['pointerdown','keydown']) document.addEventListener(type, () => { lastInput = Date.now(); }, true);
+  async function renewSession() {
+    if (!token || Date.now() - renewedAt < 5 * 60000 || lastInput < renewedAt) return;
+    const before = token;
+    try {
+      const data = await json('/auth/renew', { method:'POST' });
+      // Ignore the answer if the user signed out or changed password meanwhile.
+      if (token === before) { token = data.access_token; renewedAt = Date.now(); }
+    } catch (error) {
+      if (error.status === 409) { renewedAt = Infinity; show('Your session ends soon. Finish your work and sign in again.', true); }
+    }
+  }
+  setInterval(renewSession, 30000);
+  function clearVaultLists() {
+    for (const id of ['sharesReceived','sharesGiven','trashList','accountList']) $(id).replaceChildren();
+    $('adminForm').reset(); $('adminSection').hidden = true; $('adminNav').hidden = true;
+  }
+  function fillList(id, items, empty, describe) {
+    const list = $(id); list.replaceChildren();
+    if (!items.length) { const li = document.createElement('li'); li.textContent = empty; list.append(li); }
+    for (const item of items) {
+      const [title, detail, buttons] = describe(item);
+      const li = document.createElement('li'); li.className = 'binaryrow';
+      const info = document.createElement('div');
+      const name = document.createElement('strong'); name.textContent = title;
+      const sub = document.createElement('small'); sub.textContent = detail;
+      const actions = document.createElement('div'); actions.className = 'actiongroup';
+      for (const [label, style, action] of buttons) actions.append(button(label, style, async control => {
+        control.disabled = true;
+        try { await action(); } catch (error) { show(error.message, true); }
+        finally { control.disabled = false; }
+      }));
+      info.append(name, sub); li.append(info, actions); list.append(li);
+    }
+  }
+  const until = seconds => new Date(seconds * 1000).toLocaleString();
+  async function loadShares() {
+    try {
+      const data = await json('/vault/shares');
+      fillList('sharesReceived', data.received, 'Nothing is shared with you.', s => [s.filename, `From ${s.username} · ${humanBytes(s.size_bytes)} · until ${until(s.expires_at)}`, [
+        ['Download', 'subtle', async () => { saveBlob(await (await api(`/vault/shares/${s.id}/download`)).arrayBuffer(), s.filename); show('Shared file downloaded.'); }],
+        ['Remove', 'subtle', async () => { await api(`/vault/shares/${s.id}`, { method:'DELETE' }); await loadShares(); }]]]);
+      fillList('sharesGiven', data.given, 'You are not sharing anything.', s => [s.filename, `With ${s.username} · until ${until(s.expires_at)}`, [
+        ['Stop sharing', 'danger', async () => { await api(`/vault/shares/${s.id}`, { method:'DELETE' }); await loadShares(); await loadActivity(); show('Sharing stopped.'); }]]]);
+    } catch (error) { show(`Shares could not load: ${error.message}`, true); }
+  }
+  async function shareFile(kind, file) {
+    const username = prompt(`Share ${file.filename} with which account?`); if (!username?.trim()) return;
+    const hours = Number(prompt('For how many hours? (1–720)', '24'));
+    if (!Number.isInteger(hours) || hours < 1 || hours > 720) { show('Sharing cancelled: enter a whole number from 1 to 720.', true); return; }
+    try { await postJson('/vault/shares', { kind, file_id:file.id, username:username.trim(), hours }); await loadShares(); await loadActivity(); show(`${file.filename} is shared with ${username.trim()}.`); }
+    catch (error) { show(error.message, true); }
+  }
+  async function loadTrash() {
+    try {
+      const data = await json('/vault/trash');
+      fillList('trashList', data.items, 'The trash is empty.', item => {
+        const path = `/vault/trash/${item.kind}/${item.id}`;
+        const reload = async () => { await loadTrash(); await (item.kind === 'binary' ? loadBinaryFiles() : loadDocuments()); await loadActivity(); };
+        return [item.filename, `${humanBytes(item.size_bytes)} · deleted ${new Date(item.deleted_at).toLocaleString()}`, [
+          ['Restore', 'subtle', async () => { await api(`${path}/restore`, { method:'POST' }); await reload(); show(`${item.filename} was restored.`); }],
+          ['Delete forever', 'danger', async () => {
+            if (!confirm(`Permanently delete ${item.filename}? This cannot be undone.`)) return;
+            try { await api(path, { method:'DELETE' }); }
+            catch (error) {
+              if (error.status !== 409 || !confirm('The encrypted file is missing and cannot be recovered. Remove its record anyway?')) throw error;
+              await api(`${path}?discard_missing=true`, { method:'DELETE' });
+            }
+            await reload(); show(`${item.filename} was permanently deleted.`);
+          }]]];
+      });
+    } catch (error) { show(`Trash could not load: ${error.message}`, true); }
+  }
+  async function loadAccounts() {
+    const isAdmin = owner?.role === 'admin';
+    $('adminSection').hidden = $('adminNav').hidden = !isAdmin;
+    if (!isAdmin) return;
+    try {
+      const data = await json('/admin/users');
+      const change = (user, values, question) => async () => {
+        const password = $('adminPassword').value;
+        if (!password) { $('adminPassword').focus(); throw new Error('Enter your password in the Administration section first.'); }
+        if (!confirm(question)) return;
+        await postJson(`/admin/users/${user.id}`, { ...values, password }, 'PATCH');
+        await loadAccounts(); show(`${user.username} was updated.`);
+      };
+      fillList('accountList', data.users, 'No accounts.', user => [
+        user.username, `${user.role === 'admin' ? 'Administrator' : 'User'} · ${user.disabled ? 'Disabled' : 'Active'} · Two-factor ${user.two_factor ? 'on' : 'off'}`,
+        user.id === owner.user_id ? [] : [
+          user.role === 'admin' ? ['Make user', 'subtle', change(user, { role:'user' }, `Remove administrator rights from ${user.username}?`)] : ['Make admin', 'subtle', change(user, { role:'admin' }, `Let ${user.username} manage accounts?`)],
+          user.disabled ? ['Enable', 'subtle', change(user, { disabled:false }, `Let ${user.username} sign in again?`)] : ['Disable', 'danger', change(user, { disabled:true }, `Block ${user.username} and end their sessions? Their files are kept.`)]]]);
+    } catch (error) { show(`Accounts could not load: ${error.message}`, true); }
   }
   const twoFactorPanels = ['twoFactorStart','twoFactorConfirm','recoveryPanel','twoFactorDisable'];
   function showTwoFactor(name) { for (const id of twoFactorPanels) $(id).hidden = id !== name; }
@@ -102,7 +198,6 @@
       finally { control.disabled = false; }
     });
   }
-  const postJson = (path, body) => json(path, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
   async function status() {
     try {
       const data = await (await fetch('/vault/status', { cache: 'no-store' })).json();
@@ -130,14 +225,14 @@
       if (!response.ok) throw new Error(response.status === 401 ? 'Invalid username or password' : response.status === 429 ? `Too many failed attempts. Try again in ${Math.ceil(Number(response.headers.get('Retry-After') || 900) / 60)} minutes.` : `Login failed (${response.status})`);
       const data = await response.json();
       if (typeof data.access_token !== 'string' || !data.access_token) throw new Error('Token missing from response');
-      token = data.access_token;
+      token = data.access_token; renewedAt = Date.now();
       owner = await json('/auth/me').catch(async error => {
         if (String(error.message).includes('404')) return json('/me');
         throw error;
       });
       $('password').value = ''; $('loginCode').value = ''; $('codeRow').hidden = true; $('loginPanel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false;
       $('welcome').textContent = owner.username ? `Signed in as ${owner.username}` : 'Authenticated workspace';
-      await status(); await loadDocuments(); await loadActivity(); await loadBinaryFiles(); await loadTwoFactor(); logAction('Signed in successfully'); show('Welcome to your vault.');
+      await status(); await loadDocuments(); await loadActivity(); await loadBinaryFiles(); await loadTwoFactor(); await loadShares(); await loadTrash(); await loadAccounts(); logAction('Signed in successfully'); show('Welcome to your vault.');
     } catch (error) { show(error.message, true); }
     finally { $('loginFormButton').disabled = false; }
   }
@@ -213,11 +308,12 @@
       textCell(tr, humanBytes(doc.size_bytes)); textCell(tr, stamp(doc.created_at));
       const td = document.createElement('td'); const actions = document.createElement('div'); actions.className = 'actiongroup';
       const download = button('Download', 'subtle', b => downloadDoc(doc,b)); download.disabled = !enabled;
+      const share = button('Share', 'subtle', () => shareFile('document', doc)); share.disabled = !meta.has_encrypted_key_record;
       const rename = button('Rename', 'subtle', () => renameDoc(doc));
       const del = button('Delete', 'danger', b => deleteDoc(doc,b));
       const organize = button('Organize', 'subtle', () => editOrganization(doc));
       const favorite = button(meta.favorite ? '★ Saved' : '☆ Favorite', 'subtle', () => toggleFavorite(doc));
-      actions.append(download, rename, del, organize, favorite);
+      actions.append(download, share, rename, del, organize, favorite);
       if (enabled && !meta.has_encrypted_key_record) actions.append(button('Resume upload', 'subtle', b => resumeUpload(doc,b))); td.append(actions); tr.append(td); rows.append(tr);
     }
   }
@@ -232,17 +328,12 @@
   }
   async function deleteDoc(doc, control) {
     if (!token || !owner) { show('Sign in before deleting.', true); return; }
-    if (!confirm(`Permanently delete ${doc.filename} (ID ${doc.id})? This cannot be undone.`)) return;
+    if (!confirm(`Move ${doc.filename} to the trash? Any sharing of it ends.`)) return;
     control.disabled = true;
     try {
-      const path = `/documents/private/${encodeURIComponent(doc.id)}`;
-      try { await api(path, { method:'DELETE' }); }
-      catch (error) {
-        if (error.status !== 409 || !confirm('The encrypted file is missing and cannot be recovered. Remove its record anyway?')) throw error;
-        await api(`${path}?discard_missing=true`, { method:'DELETE' });
-      }
-      logAction(`Deleted document ${doc.id}`); await loadDocuments(); show('Document deleted.');
-    } catch (error) { show(`Deletion failed: ${error.message}. No automatic retry was attempted.`, true); }
+      await api(`/documents/private/${encodeURIComponent(doc.id)}`, { method:'DELETE' });
+      logAction(`Moved document ${doc.id} to trash`); await loadDocuments(); await loadTrash(); await loadShares(); show('Moved to trash.');
+    } catch (error) { show(`Could not move to trash: ${error.message}`, true); }
     finally { control.disabled = false; }
   }
   function saveBlob(bytes, name) {
@@ -312,7 +403,7 @@
       const data=await json('/vault/organize/activity?limit=30');
       auditEvents=Array.isArray(data.events)?data.events:[];
       const list=$('auditList');list.replaceChildren();
-      $('securitySummary').textContent=`${auditEvents.length} recent local events shown · Best-effort server log, not tamper resistant`;
+      $('securitySummary').textContent=`${auditEvents.length} recent events shown`;
       if (!auditEvents.length) { const li=document.createElement('li');li.textContent='No persistent events yet.';list.append(li); }
       for(const item of auditEvents){const li=document.createElement('li');const label=document.createElement('span');label.className='auditpill';label.textContent=String(item.event_type).replaceAll('_',' ');const time=document.createElement('time');time.textContent=new Date(item.created_at).toLocaleString();const ref=document.createElement('span');ref.textContent=item.document_id?` · ${String(item.event_type).startsWith('binary_')?'Binary file':'Document'} ${item.document_id}`:'';li.append(time,label,ref);list.append(li);}
     }catch(error){$('securitySummary').textContent='Audit history could not load: '+error.message;}
@@ -376,6 +467,19 @@
   });
   $('recoveryDownload').addEventListener('click', () => saveBlob(`SecureVault recovery codes for ${owner?.username || ''}\r\nEach code works once.\r\n\r\n${$('recoveryCodes').textContent.replaceAll('\n', '\r\n')}\r\n`, 'securevault-recovery-codes.txt'));
   $('recoveryDone').addEventListener('click', loadTwoFactor);
+  $('sharesRefresh').addEventListener('click', loadShares);
+  $('adminForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const name = $('newUsername').value.trim();
+      await postJson('/admin/users', { username:name, new_password:$('newUserPassword').value, password:$('adminPassword').value });
+      $('adminForm').reset(); await loadAccounts(); show(`Account ${name} was created.`);
+    } catch (error) { show(error.message, true); }
+  });
+  $('historyCheck').addEventListener('click', async () => {
+    try { const result = await json('/admin/history-check'); show(result.intact ? `History is intact: ${result.events} events verified.` : `HISTORY WAS CHANGED. ${result.problem}`, !result.intact); }
+    catch (error) { show(error.message, true); }
+  });
   $('refresh').addEventListener('click',loadDocuments);
   $('searchInput').addEventListener('input',() => {page=0;render();});
   $('sortSelect').addEventListener('change',() => {page=0;render();});
@@ -419,12 +523,12 @@
           try {const response=await api(`/vault/binary/files/${encodeURIComponent(doc.id)}/download`);
                saveBlob(await response.arrayBuffer(),doc.filename);binaryStatus('Binary document downloaded.');await loadActivity();}
           catch(error){binaryStatus(error.message,true);} finally{b.disabled=false;}
-        }),button('Delete','danger',async b=>{
-          if(!confirm(`Delete encrypted binary document ${doc.filename} (ID ${doc.id})?`))return;
+        }),button('Share','subtle',()=>shareFile('binary',doc)),button('Delete','danger',async b=>{
+          if(!confirm(`Move ${doc.filename} to the trash? Any sharing of it ends.`))return;
           b.disabled=true;
           try{await api(`/vault/binary/files/${encodeURIComponent(doc.id)}`,{method:'DELETE'});
-              binaryStatus('Binary document deleted.');await loadBinaryFiles();await loadActivity();}
-          catch(error){binaryStatus(error.message+'; do not retry blindly.',true);}finally{b.disabled=false;}
+              binaryStatus('Moved to trash.');await loadBinaryFiles();await loadTrash();await loadShares();await loadActivity();}
+          catch(error){binaryStatus(error.message,true);}finally{b.disabled=false;}
         }));
         li.append(info,actions);list.append(li);
       }

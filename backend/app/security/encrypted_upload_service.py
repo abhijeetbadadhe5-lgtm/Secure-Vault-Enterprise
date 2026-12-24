@@ -9,6 +9,7 @@ from backend.app.security.encrypted_upload_preflight import (
 )
 
 from backend.app.security.fingerprints import matches
+from backend.app.security.malware_scan import scan
 
 from backend.app.security.persistent_practice_vault import (
     save_document_with_dpapi
@@ -189,6 +190,15 @@ def store_encrypted_upload(
         raise EncryptedUploadServiceError(
             "Content does not match the document record"
         )
+
+    # Records made before scanning existed can still be uploaded,
+    # so scan the content that is actually stored.
+    try:
+        scan(content, summary["filename"])
+    except (ValueError, RuntimeError):
+        raise EncryptedUploadServiceError(
+            "Malware scan did not pass"
+        ) from None
 
     # Step 5: Use the existing Lesson 49 service.
     # It recovers the existing KEK using DPAPI,
