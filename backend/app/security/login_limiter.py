@@ -72,6 +72,19 @@ class LoginLimiter:
             if attempts:
                 attempts.pop()
 
+    def release(self, client, username):
+        """Give back an unfinished attempt without clearing failures."""
+
+        with self._lock:
+            for key, _ in self._keys(client, username):
+                attempts = self._attempts.get(key)
+
+                if attempts:
+                    attempts.pop()
+
+                if not attempts:
+                    self._attempts.pop(key, None)
+
     def reset(self):
         with self._lock:
             self._attempts.clear()

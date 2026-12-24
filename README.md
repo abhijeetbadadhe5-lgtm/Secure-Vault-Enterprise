@@ -98,6 +98,7 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 - **Windows DPAPI:** a 256-bit KEK is protected for the current Windows user. A protected key file is not a portable substitute for a secure key backup.
 - **Keyed fingerprints:** the database stores HMAC-SHA-256 values, so a copied database cannot be used to test guesses about file content.
 - **Login protection:** 5 failed attempts per account and 20 per client in 15 minutes; new passwords need at least 12 characters. Counters are in memory and reset on restart.
+- **Two-factor sign-in:** optional authenticator-app codes, each accepted once. Secrets are encrypted with a key derived from the protected KEK. Ten one-time recovery codes are stored only as keyed hashes.
 - **Server-side sessions:** each token belongs to a session that ends on sign-out. Changing the password ends all other sessions.
 - **Browser protections:** the dashboard keeps its access token in tab memory and UI responses set controls such as `Cache-Control: no-store`, `X-Content-Type-Options`, and a Content Security Policy.
 
@@ -230,7 +231,7 @@ On the computer that hosts the vault, run:
 .\.venv\Scripts\python.exe -m backend.reset_password --username yourname
 ~~~
 
-This sets a new password and signs the account out everywhere. Its files stay readable. Anyone who can run commands as the vault's Windows account can do this, so protect that account.
+This sets a new password and signs the account out everywhere. Its files stay readable. Two-factor sign-in stays on; add `--remove-two-factor` if the authenticator app and recovery codes are lost too. Anyone who can run commands as the vault's Windows account can do this, so protect that account.
 
 ## Encrypted-storage configuration
 
@@ -283,6 +284,8 @@ File checks are structural validation, **not antivirus or malware scanning**.
 | POST | `/auth/token` | Verify credentials and issue a JWT | Credentials required |
 | GET | `/auth/me` | Return the authenticated account identity | Bearer token |
 | POST | `/auth/password` | Change password, end all sessions and return a new token | Bearer token and current password |
+| GET | `/auth/two-factor` | Two-factor status and recovery codes left | Bearer token |
+| POST | `/auth/two-factor/setup`, `/enable`, `/disable` | Turn two-factor sign-in on or off | Bearer token, plus password or code |
 | POST | `/auth/logout` | End the current session | Bearer token |
 | POST | `/auth/logout-all` | End every session of the account | Bearer token |
 | GET / POST | `/documents/private` | List owned document metadata / create a metadata record | Bearer token |
@@ -312,7 +315,7 @@ This is a local development project. It makes no production-readiness, complianc
 - [ ] Key rotation
 - [x] Change password, sign-out on the server and sign-out everywhere
 - [x] Local reset command for a forgotten account password
-- [ ] Two-factor sign-in
+- [x] Two-factor sign-in with an authenticator app and recovery codes
 - [ ] Administrator and user roles
 - [ ] Trash with restore, and version history
 - [ ] Secure sharing with expiry

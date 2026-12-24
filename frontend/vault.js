@@ -43,7 +43,7 @@
   const json = async (path, opts = {}) => (await api(path, opts)).json();
   function logout(silent = false) {
     token = null; owner = null; documents = []; selected = null; page = 0;
-    $('password').value = ''; $('passwordForm').reset(); $('loginPanel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
+    $('password').value = ''; $('passwordForm').reset(); clearTwoFactor(); $('loginCode').value = ''; $('codeRow').hidden = true; $('loginPanel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
     $('count').textContent = '—'; $('totalBytes').textContent = '—'; $('visibleCount').textContent = '—';
     $('documents').replaceChildren(); activity.length = 0; $('activityList').replaceChildren();
     organization = {}; auditEvents = []; $('auditList').replaceChildren(); $('binaryList').replaceChildren(); binary.files = []; binary.total = 0; selectBinary(null); updateSelected(null); $('file').value = ''; $('binaryFile').value = ''; $('securitySummary').textContent = 'Sign in to view security event history.';
@@ -71,6 +71,38 @@
     } catch (error) { show(error.message, true); }
     finally { $('passwordButton').disabled = false; }
   }
+  const twoFactorPanels = ['twoFactorStart','twoFactorConfirm','recoveryPanel','twoFactorDisable'];
+  function showTwoFactor(name) { for (const id of twoFactorPanels) $(id).hidden = id !== name; }
+  function clearTwoFactor() {
+    showTwoFactor(null);
+    for (const id of ['twoFactorStart','twoFactorConfirm','twoFactorDisable']) $(id).reset();
+    $('twoFactorKey').textContent = ''; $('recoveryCodes').textContent = '';
+    const canvas = $('twoFactorQr'); canvas.width = canvas.height = 0;
+  }
+  async function loadTwoFactor() {
+    try {
+      const data = await json('/auth/two-factor');
+      clearTwoFactor();
+      $('twoFactorState').textContent = data.enabled ? `On · ${data.recovery_codes_left} recovery codes left${data.recovery_codes_left < 3 ? '. Turn it off and on again to get new ones.' : ''}` : 'Off';
+      showTwoFactor(data.enabled ? 'twoFactorDisable' : 'twoFactorStart');
+    } catch (error) { $('twoFactorState').textContent = `Unavailable: ${error.message}`; }
+  }
+  function drawQr(rows) {
+    const canvas = $('twoFactorQr'), scale = 5, margin = 4, size = (rows.length + margin * 2) * scale;
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff'; context.fillRect(0, 0, size, size); context.fillStyle = '#000';
+    rows.forEach((row, y) => [...row].forEach((cell, x) => { if (cell === '1') context.fillRect((x + margin) * scale, (y + margin) * scale, scale, scale); }));
+  }
+  function twoFactorForm(id, action) {
+    $(id).addEventListener('submit', async event => {
+      event.preventDefault();
+      const control = $(id).querySelector('button'); control.disabled = true;
+      try { await action(); } catch (error) { show(error.message, true); }
+      finally { control.disabled = false; }
+    });
+  }
+  const postJson = (path, body) => json(path, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
   async function status() {
     try {
       const data = await (await fetch('/vault/status', { cache: 'no-store' })).json();
@@ -87,9 +119,14 @@
   async function login(event) {
     event.preventDefault(); $('loginFormButton').disabled = true; show('Signing in…');
     try {
-      const payload = JSON.stringify({ username: $('username').value, password: $('password').value });
+      const payload = JSON.stringify({ username: $('username').value, password: $('password').value, code: $('loginCode').value.trim() || null });
       let response = await fetch('/auth/token', { method:'POST', headers:{'Content-Type':'application/json'}, body:payload, cache:'no-store' });
       if (response.status === 404) response = await fetch('/token', { method:'POST', headers:{'Content-Type':'application/json'}, body:payload, cache:'no-store' });
+      if (response.headers.get('X-Two-Factor') === 'required') {
+        const firstTime = $('codeRow').hidden;
+        $('codeRow').hidden = false; $('loginCode').value = ''; $('loginCode').focus();
+        throw new Error(firstTime ? 'Enter the code from your authenticator app.' : 'That code is wrong or was already used.');
+      }
       if (!response.ok) throw new Error(response.status === 401 ? 'Invalid username or password' : response.status === 429 ? `Too many failed attempts. Try again in ${Math.ceil(Number(response.headers.get('Retry-After') || 900) / 60)} minutes.` : `Login failed (${response.status})`);
       const data = await response.json();
       if (typeof data.access_token !== 'string' || !data.access_token) throw new Error('Token missing from response');
@@ -98,9 +135,9 @@
         if (String(error.message).includes('404')) return json('/me');
         throw error;
       });
-      $('password').value = ''; $('loginPanel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false;
+      $('password').value = ''; $('loginCode').value = ''; $('codeRow').hidden = true; $('loginPanel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false;
       $('welcome').textContent = owner.username ? `Signed in as ${owner.username}` : 'Authenticated workspace';
-      await status(); await loadDocuments(); await loadActivity(); await loadBinaryFiles(); logAction('Signed in successfully'); show('Welcome to your vault.');
+      await status(); await loadDocuments(); await loadActivity(); await loadBinaryFiles(); await loadTwoFactor(); logAction('Signed in successfully'); show('Welcome to your vault.');
     } catch (error) { show(error.message, true); }
     finally { $('loginFormButton').disabled = false; }
   }
@@ -323,6 +360,22 @@
   $('logout').addEventListener('click',() => signOut(false));
   $('logoutAll').addEventListener('click',() => signOut(true));
   $('passwordForm').addEventListener('submit',changePassword);
+  twoFactorForm('twoFactorStart', async () => {
+    const data = await postJson('/auth/two-factor/setup', { password:$('twoFactorPassword').value });
+    clearTwoFactor(); drawQr(data.qr); $('twoFactorKey').textContent = data.secret.match(/.{1,4}/g).join(' ');
+    showTwoFactor('twoFactorConfirm'); $('twoFactorCode').focus(); show('Scan the code, then enter the 6 digits.');
+  });
+  twoFactorForm('twoFactorConfirm', async () => {
+    const data = await postJson('/auth/two-factor/enable', { code:$('twoFactorCode').value });
+    clearTwoFactor(); $('twoFactorState').textContent = 'On'; $('recoveryCodes').textContent = data.recovery_codes.join('\n');
+    showTwoFactor('recoveryPanel'); await loadActivity(); show('Two-factor sign-in is on. Save your recovery codes.');
+  });
+  twoFactorForm('twoFactorDisable', async () => {
+    await postJson('/auth/two-factor/disable', { password:$('disablePassword').value, code:$('disableCode').value });
+    await loadTwoFactor(); await loadActivity(); show('Two-factor sign-in is off.');
+  });
+  $('recoveryDownload').addEventListener('click', () => saveBlob(`SecureVault recovery codes for ${owner?.username || ''}\r\nEach code works once.\r\n\r\n${$('recoveryCodes').textContent.replaceAll('\n', '\r\n')}\r\n`, 'securevault-recovery-codes.txt'));
+  $('recoveryDone').addEventListener('click', loadTwoFactor);
   $('refresh').addEventListener('click',loadDocuments);
   $('searchInput').addEventListener('input',() => {page=0;render();});
   $('sortSelect').addEventListener('change',() => {page=0;render();});

@@ -9,3 +9,5 @@
 .binaryrow strong{overflow-wrap:anywhere}.binaryrow small{display:block;margin-top:.35rem;color:var(--muted,#607086)}
 #binaryMessage:empty{display:none}
 @media(max-width:700px){.binaryrow{align-items:flex-start;flex-direction:column}}
+
+.coderow[hidden]{display:none}.coderow{display:grid;gap:8px}.qr{display:block;max-width:100%;border-radius:8px}.key{font-family:Consolas,monospace;overflow-wrap:anywhere;user-select:all}pre.key{font-size:15px;line-height:1.7}

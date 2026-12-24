@@ -1,5 +1,6 @@
 """Follow the README on a disposable copy: set up, start, use over HTTP."""
 
+import base64
 import os
 import shutil
 import socket
@@ -13,6 +14,8 @@ from contextlib import closing
 from pathlib import Path
 
 import httpx
+
+from backend.app.security import two_factor
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -282,10 +285,10 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn(
             "password_changed", [event["event_type"] for event in events])
 
-    def reset_password(self, username, password):
+    def reset_password(self, username, password, *options):
         return subprocess.run(
             [sys.executable, "-m", "backend.reset_password",
-             "--username", username],
+             "--username", username, *options],
             cwd=self.root,
             env=self.env | {"SECUREVAULT_NEW_PASSWORD": password},
             capture_output=True, text=True, timeout=60
@@ -323,6 +326,31 @@ class TestEndToEnd(unittest.TestCase):
             "/vault/organize/activity", headers=fresh).json()["events"]
         self.assertIn(
             "password_reset", [event["event_type"] for event in events])
+
+    def test_lost_phone_can_be_recovered_on_the_host(self):
+        session, _ = self.add_account("grace")
+        setup = self.http.post(
+            "/auth/two-factor/setup", headers=session,
+            json={"password": PASSWORD}).json()
+        code = two_factor.code_for_step(
+            base64.b32decode(setup["secret"]), int(time.time()) // 30)
+        self.assertEqual(self.http.post(
+            "/auth/two-factor/enable", headers=session, json={"code": code}
+        ).status_code, 200)
+
+        def password_only(password):
+            return self.http.post("/auth/token", json={
+                "username": "grace", "password": password}).status_code
+
+        first, second = "another horse battery", "one more horse battery"
+        kept = self.reset_password("grace", first)
+        self.assertIn("still on", kept.stdout)
+        self.assertEqual(password_only(first), 401)
+
+        removed = self.reset_password(
+            "grace", second, "--remove-two-factor")
+        self.assertIn("now off", removed.stdout)
+        self.assertEqual(password_only(second), 200)
 
     def test_password_reset_for_unknown_account_lists_accounts(self):
         result = self.reset_password("nobody", "another horse battery")

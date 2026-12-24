@@ -48,3 +48,23 @@ def initialize_database(db_path=DATABASE_PATH):
                     expires_at INTEGER NOT NULL
                 )
             """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS user_two_factor (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+                    key_id TEXT NOT NULL,
+                    nonce BLOB NOT NULL,
+                    secret BLOB NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 0
+                        CHECK(enabled IN (0, 1)),
+                    last_step INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS user_recovery_codes (
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    code_hash TEXT NOT NULL,
+                    PRIMARY KEY (user_id, code_hash)
+                )
+            """)

@@ -39,6 +39,9 @@ store_encrypted_upload(
     document, 1, "tax.txt", content,
     os.environ["SECUREVAULT_UPLOAD_KEK_ID"])
 create_binary(owner=1, filename="a.pdf", body=b"%PDF-1.4 x %%EOF")
+from backend.app.database.two_factor_repository import save_pending_secret
+from backend.app.security.two_factor import encrypt_secret
+save_pending_secret(1, *encrypt_secret(1, b"s" * 20))
 """
 
 
@@ -145,7 +148,10 @@ class TestRecovery(unittest.TestCase):
             "from backend.app.core.env_file import load_env_file;"
             "load_env_file();"
             "import backend.api_main as m;"
-            "assert m.encrypted_upload_activation['registered']"
+            "assert m.encrypted_upload_activation['registered'];"
+            "from backend.app.api.auth import get_two_factor, two_factor;"
+            "record = get_two_factor(1);"
+            "assert two_factor.decrypt_secret(1, record) == b's' * 20"
         ))
         self.assertEqual(started.returncode, 0, started.stderr)
         self.assertEqual(self.restore(root).returncode, 0)

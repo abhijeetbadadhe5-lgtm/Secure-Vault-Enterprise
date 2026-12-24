@@ -24,6 +24,7 @@ router = APIRouter(prefix='/vault/organize', tags=['Vault Organization'])
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$')
 EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'document_deleted', 'document_renamed', 'organization_updated',
           'password_changed', 'signed_out_everywhere', 'password_reset',
+          'two_factor_enabled', 'two_factor_disabled',
           'binary_uploaded', 'binary_downloaded', 'binary_deleted'}
 
 
@@ -169,6 +170,8 @@ def observe_actions(app):
         event, document = None, None
         if path == '/documents/private' and method == 'POST': event='document_created'
         elif path == '/auth/password' and method == 'POST': event='password_changed'
+        elif path == '/auth/two-factor/enable' and method == 'POST': event='two_factor_enabled'
+        elif path == '/auth/two-factor/disable' and method == 'POST': event='two_factor_disabled'
         elif path == '/auth/logout-all' and method == 'POST': event='signed_out_everywhere'
         elif path == '/vault/binary/files' and method == 'POST': event='binary_uploaded'
         elif match := re.fullmatch(r'/vault/binary/files/(\d+)(/download)?',path):

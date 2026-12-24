@@ -61,6 +61,7 @@ class TestLoginRoutes(unittest.TestCase):
                          lambda u, p: real(u, p, db_path)),
             patch.object(auth, "create_session",
                          lambda *values: create_session(*values, db_path)),
+            patch.object(auth, "get_two_factor", lambda _: None),
             patch.object(auth, "login_limiter", LoginLimiter()),
             patch.dict("os.environ", {"SECUREVAULT_JWT_SECRET": "t" * 48})
         ):
