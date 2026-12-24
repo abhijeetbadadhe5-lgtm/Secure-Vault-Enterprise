@@ -240,7 +240,27 @@ Open these local addresses:
 
 At startup the app checks the paths, folder permissions, Windows account, database and key. If any check fails, it refuses to start.
 
-> **Back up with care:** the key opens only for the Windows account and computer that created it. Copying the key file is not a usable backup. If that account is lost, encrypted files cannot be recovered. Portable key backup is still on the roadmap.
+### Back up and restore
+
+The key opens only for the Windows account and computer that created it, so copying the key file is not a usable backup. Export a passphrase-protected copy to another drive instead:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.key_backup export D:\vault-keys.svbackup
+~~~
+
+That file contains keys only. With the app stopped, also copy `backend/data`, `runtime/encrypted-files` and `runtime/binary-files`, and repeat that copy regularly. Store the passphrase apart from the backup: without it the keys cannot be restored, and anyone holding the passphrase, the backup and the files can decrypt them.
+
+To recover on a new account or computer:
+
+1. Clone the project and install `requirements.txt`. **Do not run `setup_vault`.**
+2. Copy the three folders back into the same places. Do not copy `.env`.
+3. Restore the keys, then start the app and sign in with your existing account:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.key_backup restore D:\vault-keys.svbackup
+~~~
+
+Restore decrypts every file and reports any that do not open. Run `python -m backend.key_backup check` at any time to repeat that test.
 
 File checks are structural validation, **not antivirus or malware scanning**.
 
@@ -270,11 +290,11 @@ For exact request and response schemas, run the app locally and open `/docs`.
 
 The suite includes an end-to-end test that sets up a disposable copy, starts the server, and checks uploads, downloads and user isolation over HTTP. GitHub Actions runs it on Windows for every push and pull request, along with a dependency vulnerability check.
 
-This is a local development project. It makes no production-readiness, compliance or independent security-audit claim. The recovery and signed-report modules in `backend/app/security` are not connected to the app yet.
+This is a local development project. It makes no production-readiness, compliance or independent security-audit claim. The older recovery-assessment and signed-report modules in `backend/app/security` are not connected to the app yet.
 
 ## Roadmap
 
-- [ ] Portable, passphrase-protected key backup with a tested restore procedure
+- [x] Portable, passphrase-protected key backup with a tested restore procedure
 - [ ] Key rotation
 - [ ] Change password, session revocation and two-factor sign-in
 - [ ] Administrator and user roles

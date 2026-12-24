@@ -76,8 +76,8 @@ def prepare_databases(data_dir):
     return main_db
 
 
-def prepare_storage(runtime_dir, sid):
-    """Create private storage folders without touching existing ones."""
+def prepare_storage(runtime_dir, sid, restrict_existing=False):
+    """Create private folders; restoring also locks down copied ones."""
 
     folders = {
         "SECUREVAULT_UPLOAD_STORAGE_DIR": runtime_dir / "encrypted-files",
@@ -88,7 +88,10 @@ def prepare_storage(runtime_dir, sid):
     for folder in folders.values():
         if not folder.exists():
             folder.mkdir(parents=True)
-            restrict_to_current_user(folder, sid)
+        elif not restrict_existing:
+            continue
+
+        restrict_to_current_user(folder, sid)
 
     return {name: str(folder) for name, folder in folders.items()}
 
@@ -119,10 +122,64 @@ def prepare_key(key_dir, key_id, data_dir):
     if has_encrypted_documents(data_dir):
         raise RuntimeError(
             "Encrypted documents exist but their key file is missing. "
-            "Restore the key file; a new key cannot open them."
+            "Restore your backup with: "
+            "python -m backend.key_backup restore FILE"
         )
 
     save_protected_kek(key_dir, key_id, generate_kek())
+
+
+def check_backup_fits(existing, backup, sid):
+    """Refuse to mix a backup with settings from another vault or account."""
+
+    if existing.get("SECUREVAULT_UPLOAD_WINDOWS_SID", sid) != sid:
+        raise RuntimeError(
+            "The .env file belongs to another Windows account. Move it away "
+            "and restore again."
+        )
+
+    expected = {
+        "SECUREVAULT_FINGERPRINT_KEY": backup["fingerprint_key"],
+        "SECUREVAULT_UPLOAD_KEK_ID": backup["active_key_id"]
+    }
+
+    if any(existing.get(k, v) != v for k, v in expected.items()):
+        raise RuntimeError(
+            "This folder already contains a different vault. Restore into a "
+            "fresh copy of the project that has not been set up."
+        )
+
+
+def restore_keys_from_backup(key_dir, keks):
+    """Protect backup keys for this account; never replace a working key."""
+
+    unreadable = []
+
+    for key_id, kek in keks.items():
+        path = get_protected_key_path(key_dir, key_id)
+
+        if path.exists():
+            try:
+                current = load_protected_kek(key_dir, key_id)["kek"]
+            except Exception:
+                # Copied from another account: DPAPI cannot open it here.
+                unreadable.append(path)
+                continue
+
+            if current != kek:
+                raise RuntimeError(
+                    "This folder already contains a different key with the "
+                    "same name. Restore into a fresh copy of the project."
+                )
+
+    for path in unreadable:
+        path.rename(path.with_name(
+            f"{path.name}.unreadable-{secrets.token_hex(4)}"
+        ))
+
+    for key_id, kek in keks.items():
+        if not get_protected_key_path(key_dir, key_id).exists():
+            save_protected_kek(key_dir, key_id, kek)
 
 
 def write_settings(env_path, settings, sid):
@@ -147,38 +204,51 @@ def write_settings(env_path, settings, sid):
         with env_path.open("a", encoding="utf-8") as file:
             file.write(text)
 
-    return {**settings, **existing}
 
+def prepare_vault(root=PROJECT_ROOT, backup=None):
+    """Prepare everything except user accounts. Safe to run repeatedly.
 
-def prepare_vault(root=PROJECT_ROOT):
-    """Prepare everything except user accounts. Safe to run repeatedly."""
+    With an opened key backup, install its keys instead of creating new ones.
+    """
 
     root = Path(root)
     data_dir = root / "backend" / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
 
     sid = read_current_process_sid()
+    env_path = root / ".env"
+    existing = read_env_file(env_path)
+
+    if backup is not None:
+        check_backup_fits(existing, backup, sid)
+
     main_db = prepare_databases(data_dir)
 
-    settings = write_settings(
-        root / ".env",
-        {
-            "SECUREVAULT_JWT_SECRET": secrets.token_urlsafe(48),
-            "SECUREVAULT_FINGERPRINT_KEY": secrets.token_urlsafe(48),
-            "SECUREVAULT_ENABLE_ENCRYPTED_UPLOAD": "1",
-            "SECUREVAULT_UPLOAD_DB_PATH": str(main_db),
-            **prepare_storage(root / "runtime", sid),
-            "SECUREVAULT_UPLOAD_KEK_ID": DEFAULT_KEY_ID,
-            "SECUREVAULT_UPLOAD_WINDOWS_SID": sid
-        },
-        sid
-    )
+    settings = {
+        "SECUREVAULT_JWT_SECRET": secrets.token_urlsafe(48),
+        "SECUREVAULT_FINGERPRINT_KEY": secrets.token_urlsafe(48),
+        "SECUREVAULT_ENABLE_ENCRYPTED_UPLOAD": "1",
+        "SECUREVAULT_UPLOAD_DB_PATH": str(main_db),
+        **prepare_storage(
+            root / "runtime", sid, restrict_existing=backup is not None
+        ),
+        "SECUREVAULT_UPLOAD_KEK_ID": DEFAULT_KEY_ID,
+        "SECUREVAULT_UPLOAD_WINDOWS_SID": sid
+    }
 
-    prepare_key(
-        Path(settings["SECUREVAULT_UPLOAD_KEK_DIR"]),
-        settings["SECUREVAULT_UPLOAD_KEK_ID"],
-        data_dir
-    )
+    if backup is not None:
+        settings["SECUREVAULT_FINGERPRINT_KEY"] = backup["fingerprint_key"]
+        settings["SECUREVAULT_UPLOAD_KEK_ID"] = backup["active_key_id"]
+
+    settings.update(existing)
+    key_dir = Path(settings["SECUREVAULT_UPLOAD_KEK_DIR"])
+
+    if backup is not None:
+        restore_keys_from_backup(key_dir, backup["keks"])
+
+    # Settle the key first: a failure must not leave new settings behind.
+    prepare_key(key_dir, settings["SECUREVAULT_UPLOAD_KEK_ID"], data_dir)
+    write_settings(env_path, settings, sid)
 
     for database in (main_db, data_dir / "vault_binary.db"):
         upgrade_fingerprints(
@@ -220,8 +290,8 @@ def main():
 
     print("Start the app with: python -m backend.run")
     print(
-        "The key only opens for this Windows account on this computer. "
-        "If the account is lost, encrypted files cannot be recovered."
+        "Back up your key now, to another drive: "
+        "python -m backend.key_backup export FILE"
     )
 
 

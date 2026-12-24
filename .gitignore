@@ -34,3 +34,5 @@ demo-test-files/
 *.bak
 *.zip
 *.log
+
+*.svbackup
