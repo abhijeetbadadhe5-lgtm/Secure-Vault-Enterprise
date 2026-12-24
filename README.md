@@ -11,13 +11,16 @@
 [![Windows](https://img.shields.io/badge/Windows-First-0078D4?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Cryptography](https://img.shields.io/badge/Cryptography-AES--GCM-6C43A3?logo=letsencrypt&logoColor=white)](https://cryptography.io/)
 [![JWT](https://img.shields.io/badge/Auth-JWT-000000?logo=jsonwebtokens&logoColor=white)](https://jwt.io/)
+[![Tests](https://github.com/abhijeetbadadhe5-lgtm/Secure-Vault-Enterprise/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/abhijeetbadadhe5-lgtm/Secure-Vault-Enterprise/actions/workflows/tests.yml)
 [![Status](https://img.shields.io/badge/Status-Development-orange)](#tests-and-current-project-status)
 
-**[Repository](https://github.com/abhijeetbadadhe5-lgtm/Secure-Vault-Enterprise) · [Features](#feature-tour) · [Architecture](#architecture) · [Setup](#run-locally) · [Security](#security-model) · [Screenshots](#screenshots)**
+**[Repository](https://github.com/abhijeetbadadhe5-lgtm/Secure-Vault-Enterprise) · [Features](#feature-tour) · [Architecture](#architecture) · [Setup](#run-locally) · [How to use](#how-to-use-securevault) · [Security](#security-model) · [Screenshots](#screenshots)**
 
 <img src="https://img.shields.io/badge/BUILT_WITH-Python_%7C_FastAPI_%7C_Cryptography-202A44?style=for-the-badge" alt="Built with Python, FastAPI and cryptography" />
 
 </div>
+
+![SecureVault dashboard](docs/screenshots/03-dashboard.jpg)
 
 ---
 
@@ -55,6 +58,7 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 - [Technology stack](#technology-stack)
 - [Repository structure](#repository-structure)
 - [Run locally](#run-locally)
+- [How to use SecureVault](#how-to-use-securevault)
 - [Encrypted-storage configuration](#encrypted-storage-configuration)
 - [API overview](#api-overview)
 - [Tests and project status](#tests-and-current-project-status)
@@ -73,6 +77,12 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 | 🗝️ Key hierarchy | Data-key wrapping and protected KEK storage | Windows DPAPI-backed key store |
 | 🧾 Integrity checks | Keyed SHA-256 content fingerprints and validation helpers | Hashing is separate from encryption |
 | 📄 File validation | Structural checks, then a scan by the host's antivirus | Uses Windows AMSI; needs an active antivirus |
+| 📲 Two-factor sign-in | Authenticator-app codes and one-time recovery codes | Optional for each account |
+| 🤝 Sharing | Read-only access for another account until a deadline | 1 hour to 30 days |
+| 🗑️ Trash | Restore deleted files or remove them permanently | Files stay encrypted in the trash |
+| 👥 Administration | Create, disable and promote accounts | Administrators cannot open other users' files |
+| 📜 Activity history | HMAC-chained event records | Edits and removals can be detected |
+| 💾 Key backup and rotation | Passphrase-protected key export and key replacement | Command-line tools |
 | 🚦 Safe activation | Preflight checks before encrypted routes are registered | Disabled until setup has run |
 
 > **Important distinction:** files are encrypted by the server before they are stored. This is not end-to-end encryption: the server handles the plaintext during upload and download.
@@ -189,17 +199,25 @@ This diagram describes the guarded encrypted-storage path. Encrypted routes are 
 Secure-Vault-Enterprise/
 ├── backend/
 │   ├── api_main.py                 # FastAPI application entry point
+│   ├── setup_vault.py              # First-time setup and new accounts
+│   ├── run.py                      # Start the app
+│   ├── key_backup.py               # Export, restore and check keys
+│   ├── rotate_key.py               # Replace the encryption key
+│   ├── reset_password.py           # Reset a forgotten password
+│   ├── verify_history.py           # Check the activity history
 │   ├── app/
 │   │   ├── api/                    # Authentication, documents, vault UI and APIs
 │   │   ├── core/                   # Core application configuration
 │   │   ├── database/               # SQLite access, repositories and migrations
 │   │   ├── security/               # JWT, password, encryption and key protection
 │   │   └── services/               # Document services
-│   └── tests/                      # Available focused test modules
+│   └── tests/                      # Unit and end-to-end tests
 ├── frontend/
 │   ├── index.html                  # Vault dashboard
 │   ├── vault.css                   # Dashboard styling
 │   └── vault.js                    # Dashboard interactions and API calls
+├── docs/                           # Images for this README
+├── requirements.txt                # Pinned dependencies
 └── README.md
 ~~~
 
@@ -225,6 +243,21 @@ Open these local addresses:
 - Dashboard: http://127.0.0.1:8766/vault
 - Health check: http://127.0.0.1:8766/health
 - Interactive API documentation: http://127.0.0.1:8766/docs
+
+## How to use SecureVault
+
+1. **Start the app.** In the project folder, run `.\.venv\Scripts\python.exe -m backend.run` and leave that window open. Press `Ctrl+C` in it to stop.
+2. **Sign in** at http://127.0.0.1:8766/vault. The first account created is the administrator.
+3. **Add files.** Use *Upload files* for `.txt` (up to 1 MiB), or *Binary files* for PDF, DOCX, XLSX, PNG and JPEG (up to 5 MiB). File names may contain letters, digits, dots, hyphens and underscores, but no spaces.
+4. **Organize.** Give text documents a folder, tags or a star, then search and sort in *My documents*.
+5. **Download** a file to get the decrypted original.
+6. **Share** a file with another account for 1 to 720 hours. The other person finds it under *Sharing*. You can stop at any time.
+7. **Delete** moves a file to the *Trash*, where you can restore it or delete it forever.
+8. **Turn on two-factor sign-in** under *Account*: scan the QR code, enter the code from your app, and save the recovery codes.
+9. **Add people** under *Administration*.
+10. **Back up** your keys and files before storing anything important. See [Back up and restore](#back-up-and-restore).
+
+An unused session ends after 15 minutes. A session in use lasts up to 8 hours.
 
 ### Forgotten password
 
@@ -353,49 +386,79 @@ This is a local development project. It makes no production-readiness, complianc
 
 ## Screenshots
 
-Genuine captures from the configured local demo at [http://127.0.0.1:8766/vault](http://127.0.0.1:8766/vault). Localhost links work only on the computer running the project. The demo has encrypted storage enabled.
+Captured from the running app with fictional accounts and sample files.
 
 ### Dashboard overview
 
-Authenticated workspace with document counts, listed file size, and storage status.
+Document counts, listed file size and storage status.
 
-![SecureVault authenticated dashboard](docs/screenshots/03-dashboard.jpg)
+![SecureVault: Dashboard overview](docs/screenshots/03-dashboard.jpg)
 
-### Document library and filters
+### Document library
 
-Document metadata, folder and favorite filters, filename search, sorting, and document actions.
+Folders, tags, favorites, search and sorting, with an action row for each file.
 
-![SecureVault document library and organization filters](docs/screenshots/04-document-library.jpg)
+![SecureVault: Document library](docs/screenshots/04-document-library.jpg)
 
 ### Encrypted text upload
 
-Text-file selection and the configured AES-GCM / DPAPI upload interface.
+Drag and drop or select a `.txt` file. It is scanned, encrypted and stored.
 
-![SecureVault encrypted text upload interface](docs/screenshots/05-encrypted-upload.jpg)
+![SecureVault: Encrypted text upload](docs/screenshots/05-encrypted-upload.jpg)
 
-### Binary-file vault
+### PDF, Office and image files
 
-The separate PDF, Word, Excel, and image upload interface, with an empty binary-file library.
+The separate area for PDF, DOCX, XLSX, PNG and JPEG files.
 
-![SecureVault binary-file vault](docs/screenshots/06-binary-files.jpg)
+![SecureVault: PDF, Office and image files](docs/screenshots/06-binary-files.jpg)
 
-### Activity and security
+### Sharing
 
-Recent demo events and current-tab feedback. This history is tamper-evident, but it is not a certified compliance audit.
+Read-only shares between accounts. Each one ends at its own deadline.
 
-![SecureVault activity and security panel](docs/screenshots/07-activity-security.jpg)
+![SecureVault: Sharing](docs/screenshots/09-sharing.jpg)
+
+### Trash
+
+Deleted files stay encrypted until they are restored or permanently deleted.
+
+![SecureVault: Trash](docs/screenshots/10-trash.jpg)
+
+### Two-factor sign-in
+
+An account protected with an authenticator app and one-time recovery codes.
+
+![SecureVault: Two-factor sign-in](docs/screenshots/08-two-factor.jpg)
+
+### Administration
+
+Create, promote, disable and enable accounts, and verify the activity history.
+
+![SecureVault: Administration](docs/screenshots/11-administration.jpg)
+
+### Activity history
+
+Recent events for the signed-in account. The history is tamper-evident, but it is not a certified compliance audit.
+
+![SecureVault: Activity history](docs/screenshots/07-activity-security.jpg)
+
+### Dark mode
+
+The same dashboard after switching the theme.
+
+![SecureVault: Dark mode](docs/screenshots/12-dark-mode.jpg)
 
 ### Sign-in
 
-Public workspace and account access, captured without credentials.
+Captured without credentials.
 
-![SecureVault sign-in screen](docs/screenshots/01-sign-in.jpg)
+![SecureVault: Sign-in](docs/screenshots/01-sign-in.jpg)
 
 ### Interactive API documentation
 
-Swagger UI for the running demo API.
+Swagger UI at `/docs`.
 
-![SecureVault interactive API documentation](docs/screenshots/02-api-docs.jpg)
+![SecureVault: Interactive API documentation](docs/screenshots/02-api-docs.jpg)
 
 **Screenshot safety:** use fictional test accounts and documents. Never include passwords, JWTs, API keys, DPAPI files, private keys, real personal documents, database contents, or sensitive filesystem paths.
 
