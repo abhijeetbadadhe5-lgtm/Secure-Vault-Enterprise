@@ -199,45 +199,20 @@ Secure-Vault-Enterprise/
 
 ## Run locally
 
-The repository currently does not include a pinned dependency manifest or a complete first-run provisioning script. The commands below install the main runtime dependencies in a Windows virtual environment; they are a development starting point, not a reproducible locked build.
-
-### 1. Prerequisites
-
-- Windows 10 or Windows 11
-- Python 3.10 or later
-- PowerShell and Git
-
-Windows is required for the DPAPI-backed key-store implementation.
-
-### 2. Clone and create a virtual environment
+You need Windows 10 or 11, Git, and Python 3.12 or later. Windows is required because the encryption key is protected with DPAPI.
 
 ~~~powershell
 git clone https://github.com/abhijeetbadadhe5-lgtm/Secure-Vault-Enterprise.git
 cd Secure-Vault-Enterprise
-
 py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m backend.setup_vault --username yourname
+.\.venv\Scripts\python.exe -m backend.run
 ~~~
 
-### 3. Install the main dependencies
+`setup_vault` asks for a password, then creates the databases, private storage folders, the DPAPI-protected key, a local `.env` file and your account. It never replaces existing data or keys. Run it again with a different `--username` to add another account.
 
-~~~powershell
-.\.venv\Scripts\python.exe -m pip install fastapi "uvicorn[standard]" cryptography PyJWT argon2-cffi pywin32 python-multipart httpx
-~~~
-
-### 4. Set a development JWT secret
-
-The token service requires `SECUREVAULT_JWT_SECRET` to contain at least 32 characters. Generate a fresh local value; do not commit or share it.
-
-~~~powershell
-$env:SECUREVAULT_JWT_SECRET = (& .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))")
-~~~
-
-### 5. Start the API
-
-~~~powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.api_main:app --reload --host 127.0.0.1 --port 8766
-~~~
+If Git reports `Filename too long`, clone into a shorter folder path.
 
 Open these local addresses:
 
@@ -245,23 +220,26 @@ Open these local addresses:
 - Health check: http://127.0.0.1:8766/health
 - Interactive API documentation: http://127.0.0.1:8766/docs
 
-**Account note:** the current API exposes token issuance and identity routes, but does not expose a public sign-up screen or public registration endpoint. A local account and the required document database schema must be provisioned before authenticated document operations can be exercised.
-
 ## Encrypted-storage configuration
 
-Encrypted upload is **off by default**. Do not enable it against real data just to make the dashboard show an enabled status.
+`setup_vault` writes these settings to `.env`. Without them, encrypted routes stay disabled.
 
-The guarded activation path requires all of the following:
+| Setting | Purpose |
+|---|---|
+| `SECUREVAULT_JWT_SECRET` | Signs access tokens |
+| `SECUREVAULT_ENABLE_ENCRYPTED_UPLOAD` | `1` enables encrypted routes after all checks pass; `0` disables them |
+| `SECUREVAULT_UPLOAD_DB_PATH` | Existing document database |
+| `SECUREVAULT_UPLOAD_STORAGE_DIR` | Encrypted text files |
+| `SECUREVAULT_UPLOAD_KEK_DIR` | DPAPI-protected key files; must be separate from storage |
+| `SECUREVAULT_UPLOAD_KEK_ID` | Key identifier |
+| `SECUREVAULT_UPLOAD_WINDOWS_SID` | The only Windows account allowed to run encrypted storage |
+| `SECUREVAULT_BINARY_STORAGE_DIR` | Encrypted PDF, Office and image files |
 
-1. `SECUREVAULT_ENABLE_ENCRYPTED_UPLOAD=1`
-2. `SECUREVAULT_UPLOAD_DB_PATH` — an existing SQLite database with the expected document and encrypted-key tables.
-3. `SECUREVAULT_UPLOAD_STORAGE_DIR` — an existing trusted ciphertext directory.
-4. `SECUREVAULT_UPLOAD_KEK_DIR` — an existing protected-key directory.
-5. `SECUREVAULT_UPLOAD_KEK_ID` — the identifier of an existing DPAPI-protected KEK that the current Windows user can recover.
+At startup the app checks the paths, folder permissions, Windows account, database and key. If any check fails, it refuses to start.
 
-The application checks the paths, database schema, and protected key before registering encrypted routes. It does not create replacement keys or silently initialize encrypted storage during this preflight. Keep the ciphertext directory separate from the protected-key directory.
+> **Back up with care:** the key opens only for the Windows account and computer that created it. Copying the key file is not a usable backup. If that account is lost, encrypted files cannot be recovered. Portable key backup is still on the roadmap.
 
-The optional binary-document API has additional existing-storage and database prerequisites. Its file checks are structural validation, **not antivirus or malware scanning**.
+File checks are structural validation, **not antivirus or malware scanning**.
 
 ## API overview
 

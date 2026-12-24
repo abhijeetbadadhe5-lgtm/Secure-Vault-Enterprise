@@ -27,12 +27,35 @@ API = APIRouter(prefix='/vault/binary', tags=['Encrypted binary documents'])
 ROOT = Path(__file__).resolve().parents[3]  # demo runtime
 CORE_DB = ROOT / 'backend' / 'data' / 'securevault.db'
 BINARY_DB = ROOT / 'backend' / 'data' / 'vault_binary.db'
-BINARY_DIR = ROOT.parent / 'binary-files'
 LIMIT = 5 * 1024 * 1024
 FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:pdf|docx|xlsx|png|jpg|jpeg)$', re.I)
 MEDIA = {'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
          '.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
          '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
+
+
+def _binary_dir():
+    # Read per call so .env values and tests are honored.
+    return Path(os.environ.get('SECUREVAULT_BINARY_STORAGE_DIR') or ROOT.parent / 'binary-files')
+
+
+def initialize_binary_database(path=BINARY_DB):
+    """Setup-only: create the binary document table if it is missing."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('''CREATE TABLE IF NOT EXISTS binary_documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL,
+            filename TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL CHECK(size_bytes > 0),
+            sha256 TEXT NOT NULL,
+            storage_id TEXT NOT NULL UNIQUE,
+            nonce BLOB,
+            wrap_nonce BLOB,
+            wrapped_dek BLOB,
+            created_at TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','ready')))''')
+        db.execute('CREATE INDEX IF NOT EXISTS idx_binary_documents_owner ON binary_documents(owner_id,id DESC)')
 
 
 def _open_database(path, *, readonly=False):
@@ -47,10 +70,11 @@ def _open_database(path, *, readonly=False):
 
 
 def _check_storage():
-    if not BINARY_DIR.is_dir() or BINARY_DIR.is_symlink():
+    root = _binary_dir()
+    if not root.is_dir() or root.is_symlink():
         raise RuntimeError('Protected binary storage unavailable')
     # Directory is created by guarded installer, never by HTTP requests.
-    return BINARY_DIR
+    return root
 
 
 def _kek():

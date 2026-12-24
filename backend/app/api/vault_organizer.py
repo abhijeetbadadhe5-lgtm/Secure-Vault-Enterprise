@@ -24,9 +24,10 @@ EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'doc
 
 
 def _connect(path: Path, *, readonly=False):
-    path = Path(path).resolve(strict=True)
+    path = Path(path)
     if not path.is_file() or path.is_symlink():
-        raise RuntimeError('Vault database unavailable')
+        raise HTTPException(503, 'Vault is not set up. Run: python -m backend.setup_vault')
+    path = path.resolve(strict=True)
     if readonly:
         connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=3)
     else:
