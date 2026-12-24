@@ -59,6 +59,7 @@
     $('storageMetric').textContent = enabled ? 'Enabled' : 'Locked';
     $('disabledNotice').hidden = enabled;
     $('uploadPanel').hidden = !enabled;
+    $('binaryForm').hidden = !enabled;
     $('uploadLocked').hidden = enabled;
   }
   async function login(event) {

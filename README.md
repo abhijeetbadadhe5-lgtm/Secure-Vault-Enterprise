@@ -4,14 +4,14 @@
 
 ### A Windows-first document vault with authenticated APIs and guarded encrypted storage.
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-Database-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![JavaScript](https://img.shields.io/badge/JavaScript-Vanilla-F7DF1E?logo=javascript&logoColor=222)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
 [![Windows](https://img.shields.io/badge/Windows-First-0078D4?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Cryptography](https://img.shields.io/badge/Cryptography-AES--GCM-6C43A3?logo=letsencrypt&logoColor=white)](https://cryptography.io/)
 [![JWT](https://img.shields.io/badge/Auth-JWT-000000?logo=jsonwebtokens&logoColor=white)](https://jwt.io/)
-[![Status](https://img.shields.io/badge/Status-Development-orange)](#project-status)
+[![Status](https://img.shields.io/badge/Status-Development-orange)](#tests-and-current-project-status)
 
 **[Repository](https://github.com/abhijeetbadadhe5-lgtm/Secure-Vault-Enterprise) · [Features](#feature-tour) · [Architecture](#architecture) · [Setup](#run-locally) · [Security](#security-model) · [Screenshots](#screenshots)**
 
@@ -25,7 +25,7 @@
 
 SecureVault Enterprise is a local-first document-management project built around a Python/FastAPI backend, a browser-based dashboard, and security controls for authentication, document ownership, file integrity, and encrypted storage.
 
-The project explores how a document vault can combine short-lived access tokens, authenticated encryption, protected key material, and owner-scoped API operations. Encrypted upload and download routes are deliberately **guarded and disabled by default**; they are registered only after explicit configuration and server-side preflight checks.
+The project explores how a document vault can combine short-lived access tokens, authenticated encryption, protected key material, and owner-scoped API operations. Encrypted upload and download routes are **guarded**: they stay disabled until `setup_vault` has configured them, and are registered only after server-side preflight checks pass.
 
 > **Project status:** Development / local MVP. This repository is not presented as a production-audited service. Review the configuration and limitations below before enabling encrypted storage or using real documents.
 
@@ -43,7 +43,7 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 | 🛡️ Access control | Authenticated, owner-scoped document operations |
 | 🔒 Confidentiality | AES-256-GCM encryption modules and key-wrapping logic |
 | 🧩 Key protection | Windows DPAPI-backed KEK storage |
-| 🧪 Integrity | SHA-256 fingerprints and authenticated-encryption checks |
+| 🧪 Integrity | Keyed SHA-256 fingerprints and authenticated-encryption checks |
 | 🗂️ Usability | Browser dashboard, document organization, search and filters |
 | ⚙️ Engineering | FastAPI routes, SQLite repositories, migrations and focused tests |
 
@@ -66,25 +66,25 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 | Capability | Description | Implementation note |
 |---|---|---|
 | 🖥️ Vault dashboard | Browser-based interface for navigating document metadata | Served at `/vault` |
-| 👤 Authentication | Credential verification and JWT issuance | Argon2id hashes; 15-minute token lifetime |
+| 👤 Authentication | Credential verification and JWT issuance | Argon2id hashes; 15-minute tokens; failed sign-ins are limited |
 | 🧭 Authorization | User identity resolution and document ownership checks | Protected API routes |
 | 📁 Organization | Folder, tag, favorite, search and sorting workflows | Metadata-oriented operations |
 | 🔐 Authenticated encryption | AES-256-GCM file encryption primitives | Encryption and authentication are combined |
 | 🗝️ Key hierarchy | Data-key wrapping and protected KEK storage | Windows DPAPI-backed key store |
-| 🧾 Integrity checks | SHA-256 content fingerprints and validation helpers | Hashing is separate from encryption |
+| 🧾 Integrity checks | Keyed SHA-256 content fingerprints and validation helpers | Hashing is separate from encryption |
 | 📄 File validation | Structural checks for supported document/image formats | Not malware scanning |
-| 🚦 Safe activation | Preflight checks before encrypted routes are registered | Encrypted upload is disabled by default |
+| 🚦 Safe activation | Preflight checks before encrypted routes are registered | Disabled until setup has run |
 
-> **Important distinction:** the repository contains security modules and guarded routes, but encrypted upload/download is not automatically enabled. Do not describe the application as offering active end-to-end encrypted uploads unless you have enabled the guarded path in a controlled environment and verified a complete round trip.
+> **Important distinction:** files are encrypted by the server before they are stored. This is not end-to-end encryption: the server handles the plaintext during upload and download.
 
-|
+| Area | Implementation |
 |---|---|
 | Web dashboard | Browser UI served at `/vault`, with document metadata, search, sorting, folders, tags, favorites, and activity views |
 | Authentication | Username/password verification, Argon2id password hashing, and short-lived JWT Bearer tokens |
 | Authorization | Protected document routes resolve the authenticated identity and use owner-scoped database queries |
 | File encryption | AES-256-GCM encryption modules with authenticated associated data |
 | Key protection | Windows DPAPI protects a Key Encryption Key (KEK) for the current Windows user; key-wrapping code protects document keys |
-| Integrity metadata | SHA-256 fingerprints for document content and upload validation |
+| Integrity metadata | Keyed SHA-256 fingerprints for document content and upload validation |
 | Data layer | SQLite repositories and migration modules for user and document metadata |
 | Upload safeguards | Filename, file-type, content, and size checks; encrypted upload activation includes configuration and key-recovery preflight |
 | Binary-file module | Guarded PDF, DOCX, XLSX, PNG, and JPEG handling with structural checks and a 5 MiB limit |
@@ -96,7 +96,8 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 - **AES-256-GCM:** authenticated encryption detects changes to ciphertext, authentication tags, keys, or associated context.
 - **Owner-bound context:** encryption metadata can bind content to a document owner and filename or storage identifier.
 - **Windows DPAPI:** a 256-bit KEK is protected for the current Windows user. A protected key file is not a portable substitute for a secure key backup.
-- **SHA-256:** content fingerprints support integrity checking; a hash by itself is not encryption or proof of authenticity.
+- **Keyed fingerprints:** the database stores HMAC-SHA-256 values, so a copied database cannot be used to test guesses about file content.
+- **Login protection:** 5 failed attempts per account and 20 per client in 15 minutes; new passwords need at least 12 characters. Counters are in memory and reset on restart.
 - **Browser protections:** the dashboard keeps its access token in tab memory and UI responses set controls such as `Cache-Control: no-store`, `X-Content-Type-Options`, and a Content Security Policy.
 
 ## Security model
@@ -110,7 +111,7 @@ SecureVault is organized around several security boundaries. Each one addresses 
 | Authorization | Owner-scoped repository queries | Prevents a user from accessing another user's document records through normal API paths |
 | File confidentiality | AES-256-GCM | Encrypts content and authenticates ciphertext |
 | Key protection | Key wrapping + Windows DPAPI | Separates document encryption keys from the protected KEK |
-| Integrity | SHA-256 and GCM authentication | Detects content changes; GCM also authenticates encrypted payloads |
+| Integrity | Keyed SHA-256 and GCM authentication | Detects content changes; GCM also authenticates encrypted payloads |
 | Upload activation | Configuration and recovery preflight | Keeps encrypted routes unavailable if required storage/key prerequisites are absent |
 | Browser response handling | No-store and related response headers | Reduces caching and common browser-side exposure |
 
@@ -123,7 +124,7 @@ flowchart TB
     C --> D[Document Encryption Key]
     D --> E[AES-256-GCM]
     E --> F[Encrypted document]
-    G[SHA-256 fingerprint] -. integrity metadata .-> F
+    G[Keyed SHA-256 fingerprint] -. integrity metadata .-> F
 ~~~
 
 **Security boundaries and limitations**
@@ -155,7 +156,7 @@ flowchart TD
     M --> N[Owner-checked download and authenticated decryption]
 ~~~
 
-This diagram describes the guarded encrypted-storage path. Encrypted routes are not available in the default configuration.
+This diagram describes the guarded encrypted-storage path. Encrypted routes are not available until setup has run.
 
 ### Request lifecycle
 
@@ -169,7 +170,7 @@ This diagram describes the guarded encrypted-storage path. Encrypted routes are 
 
 ## Technology stack
 
-- **Backend:** Python 3.10+, FastAPI, Pydantic
+- **Backend:** Python 3.12+, FastAPI, Pydantic
 - **Authentication:** PyJWT, Argon2
 - **Cryptography:** `cryptography` (AES-GCM), SHA-256, Windows DPAPI via `pywin32`
 - **Database:** SQLite
@@ -263,53 +264,28 @@ For exact request and response schemas, run the app locally and open `/docs`.
 
 ## Tests and current project status
 
-Focused test modules currently present in the repository:
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s backend/tests
+~~~
 
-- `test_vault_ui.py`
-- `test_vault_lifecycle.py`
-- `test_encrypted_download_router.py`
-- `test_fasttrack_acceptance.py`
+The suite includes an end-to-end test that sets up a disposable copy, starts the server, and checks uploads, downloads and user isolation over HTTP. GitHub Actions runs it on Windows for every push and pull request, along with a dependency vulnerability check.
 
-The two encrypted-download / acceptance modules import a shared fixture named `test_jwt_encrypted_upload_integration.py`, which is not currently included in this repository snapshot. Restore that fixture before treating those modules as runnable. The earlier full regression count is not claimed as verified by this repository snapshot.
-
-Before using the project beyond a local development environment:
-
-- Restore and run the complete regression suite.
-- Add a pinned dependency file and first-run database/account provisioning.
-- Review every route and deployment guard.
-- Add automated secret scanning and dependency/security checks.
-- Test backup, restore, key recovery, and failure cases using disposable data.
-- Complete a security review before enabling encrypted uploads.
-
-## Project status
-
-<details>
-<summary><strong>Current repository snapshot and honest status</strong></summary>
-
-- The repository includes the FastAPI application, API modules, security modules, SQLite repositories/migrations, frontend assets, and four focused test modules.
-- The encrypted upload feature is guarded and disabled by default.
-- Two test modules reference a shared fixture that is not present in this repository snapshot; restore that fixture before treating those modules as runnable.
-- The README's setup commands are a development starting point. A pinned dependency lockfile and complete first-run provisioning flow are still recommended.
-- No production-readiness, compliance, or independent security-audit claim is made.
-
-</details>
+This is a local development project. It makes no production-readiness, compliance or independent security-audit claim. The recovery and signed-report modules in `backend/app/security` are not connected to the app yet.
 
 ## Roadmap
 
-The following are sensible next engineering milestones, not claims that they are already complete.
-
-- [ ] Add a pinned `requirements.txt` or lockfile and documented supported Python version.
-- [ ] Add a repeatable database migration and first-user provisioning command.
-- [ ] Restore the missing shared test fixture and make the complete test suite reproducible from a clean clone.
-- [ ] Add CI to run tests, linting, dependency checks and secret scanning on each pull request.
-- [ ] Add automated tests for cross-user access denial and key-recovery failure cases.
-- [ ] Add backup/restore and key-rotation procedures with documented recovery drills.
-- [ ] Capture real dashboard screenshots and a short end-to-end demo using disposable sample data.
-- [ ] Complete an independent security review before any production deployment.
+- [ ] Portable, passphrase-protected key backup with a tested restore procedure
+- [ ] Key rotation
+- [ ] Change password, session revocation and two-factor sign-in
+- [ ] Administrator and user roles
+- [ ] Trash with restore, and version history
+- [ ] Secure sharing with expiry
+- [ ] Malware scanning and a tamper-evident audit log
+- [ ] Independent security review before any production deployment
 
 ## Screenshots
 
-Genuine captures from the configured local demo at [http://127.0.0.1:8766/vault](http://127.0.0.1:8766/vault). Localhost links work only on the computer running the project. The demo has encrypted storage enabled; the repository default remains disabled until its configuration and preflight checks pass.
+Genuine captures from the configured local demo at [http://127.0.0.1:8766/vault](http://127.0.0.1:8766/vault). Localhost links work only on the computer running the project. The demo has encrypted storage enabled.
 
 ### Dashboard overview
 
@@ -364,7 +340,7 @@ When preparing a portfolio demo, a useful 60–90 second walkthrough is:
 3. Demonstrate search, sorting, tags, folders or favorites.
 4. Open the API documentation and identify the authentication and document routes.
 5. Explain the token → identity → ownership-check request path.
-6. Explain the guarded encrypted-storage design and why it is disabled by default in the checked-in configuration.
+6. Explain the guarded encrypted-storage design and the checks it must pass before it is enabled.
 
 Do not demonstrate with real personal or customer documents.
 
