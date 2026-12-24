@@ -16,10 +16,11 @@ from backend.app.security.tokens import (
 from backend.app.database.user_repository import get_user_by_id
 
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.app.database.user_repository import authenticate_user
+from backend.app.security.login_limiter import LoginLimiter
 
 
 router = APIRouter(
@@ -30,15 +31,28 @@ router = APIRouter(
 
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100)
-    password: str = Field(min_length=1)
+    password: str = Field(min_length=1, max_length=1024)
 
 
-@router.post("/login")
-def login(request: LoginRequest):
+login_limiter = LoginLimiter()
+
+
+def verify_credentials(credentials: LoginRequest, http_request: Request):
+    """Check one throttled login attempt and return the user."""
+
+    client = http_request.client.host if http_request.client else "unknown"
+    wait_seconds = login_limiter.reserve(client, credentials.username)
+
+    if wait_seconds:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed sign-in attempts. Try again later.",
+            headers={"Retry-After": str(wait_seconds)}
+        )
 
     user = authenticate_user(
-        request.username,
-        request.password
+        credentials.username,
+        credentials.password
     )
 
     if user is None:
@@ -47,6 +61,16 @@ def login(request: LoginRequest):
             detail="Invalid username or password",
             headers={"WWW-Authenticate": "Bearer"}
         )
+
+    login_limiter.succeeded(client, credentials.username)
+
+    return user
+
+
+@router.post("/login")
+def login(request: LoginRequest, http_request: Request):
+
+    user = verify_credentials(request, http_request)
 
     return {
         "message": "LOGIN SUCCESSFUL",
@@ -60,7 +84,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 @router.post("/token")
-def issue_token(request: LoginRequest):
+def issue_token(request: LoginRequest, http_request: Request):
     """Verify credentials and issue a short-lived token."""
 
     # Do not issue tokens without a configured signing key.
@@ -72,17 +96,7 @@ def issue_token(request: LoginRequest):
             detail="Token service is not configured"
         )
 
-    user = authenticate_user(
-        request.username,
-        request.password
-    )
-
-    if user is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid username or password",
-            headers={"WWW-Authenticate": "Bearer"}
-        )
+    user = verify_credentials(request, http_request)
 
     access_token = create_access_token(user["id"])
 

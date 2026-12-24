@@ -67,7 +67,7 @@
       const payload = JSON.stringify({ username: $('username').value, password: $('password').value });
       let response = await fetch('/auth/token', { method:'POST', headers:{'Content-Type':'application/json'}, body:payload, cache:'no-store' });
       if (response.status === 404) response = await fetch('/token', { method:'POST', headers:{'Content-Type':'application/json'}, body:payload, cache:'no-store' });
-      if (!response.ok) throw new Error(response.status === 401 ? 'Invalid username or password' : `Login failed (${response.status})`);
+      if (!response.ok) throw new Error(response.status === 401 ? 'Invalid username or password' : response.status === 429 ? `Too many failed attempts. Try again in ${Math.ceil(Number(response.headers.get('Retry-After') || 900) / 60)} minutes.` : `Login failed (${response.status})`);
       const data = await response.json();
       if (typeof data.access_token !== 'string' || !data.access_token) throw new Error('Token missing from response');
       token = data.access_token;

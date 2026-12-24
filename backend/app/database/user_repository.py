@@ -8,8 +8,10 @@ from backend.app.database.db import (
 )
 
 from backend.app.security.passwords import (
+    check_password_policy,
     hash_password,
-    verify_password
+    verify_password,
+    verify_unknown_user
 )
 
 
@@ -23,6 +25,8 @@ def register_user(username, password, db_path=DATABASE_PATH):
 
     if not password:
         raise ValueError("Password cannot be empty.")
+
+    check_password_policy(username, password)
 
     # Hash the password before storing it
     hashed_password = hash_password(password)
@@ -72,6 +76,7 @@ def authenticate_user(
         ).fetchone()
 
         if row is None:
+            verify_unknown_user(password)
             return None
 
         if not verify_password(row["password_hash"], password):
