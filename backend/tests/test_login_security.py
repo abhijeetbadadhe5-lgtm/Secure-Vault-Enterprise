@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.api import auth
 from backend.app.database import user_repository
+from backend.app.database.session_repository import create_session
 from backend.app.security.login_limiter import LoginLimiter
 
 
@@ -58,6 +59,8 @@ class TestLoginRoutes(unittest.TestCase):
         for patcher in (
             patch.object(auth, "authenticate_user",
                          lambda u, p: real(u, p, db_path)),
+            patch.object(auth, "create_session",
+                         lambda *values: create_session(*values, db_path)),
             patch.object(auth, "login_limiter", LoginLimiter()),
             patch.dict("os.environ", {"SECUREVAULT_JWT_SECRET": "t" * 48})
         ):

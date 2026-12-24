@@ -40,3 +40,11 @@ def initialize_database(db_path=DATABASE_PATH):
                     password_hash TEXT NOT NULL
                 )
             """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS user_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    expires_at INTEGER NOT NULL
+                )
+            """)

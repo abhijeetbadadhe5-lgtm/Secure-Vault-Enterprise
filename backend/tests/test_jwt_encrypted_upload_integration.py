@@ -51,6 +51,7 @@ class TestJWTEncryptedUploadIntegration(unittest.TestCase):
 
         for patcher in (
             patch.object(auth, "get_user_by_id", find_user),
+            patch.object(auth, "is_session_active", lambda *_: True),
             patch.dict("os.environ", {
                 "SECUREVAULT_JWT_SECRET": "j" * 48,
                 "SECUREVAULT_FINGERPRINT_KEY": "f" * 48
@@ -88,7 +89,7 @@ class TestJWTEncryptedUploadIntegration(unittest.TestCase):
         self.addCleanup(self.client.close)
 
     def token_for(self, user_id):
-        return create_access_token(user_id)
+        return create_access_token(user_id, "test-session")
 
     def upload(self, token=None, content=None, filename="alice.txt"):
         headers = {"Content-Type": "application/octet-stream"}

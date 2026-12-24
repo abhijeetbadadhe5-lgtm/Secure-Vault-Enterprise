@@ -43,11 +43,33 @@
   const json = async (path, opts = {}) => (await api(path, opts)).json();
   function logout(silent = false) {
     token = null; owner = null; documents = []; selected = null; page = 0;
-    $('password').value = ''; $('loginPanel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
+    $('password').value = ''; $('passwordForm').reset(); $('loginPanel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
     $('count').textContent = '—'; $('totalBytes').textContent = '—'; $('visibleCount').textContent = '—';
     $('documents').replaceChildren(); activity.length = 0; $('activityList').replaceChildren();
     organization = {}; auditEvents = []; $('auditList').replaceChildren(); $('binaryList').replaceChildren(); binary.files = []; binary.total = 0; selectBinary(null); updateSelected(null); $('file').value = ''; $('binaryFile').value = ''; $('securitySummary').textContent = 'Sign in to view security event history.';
     if (!silent) show('Signed out.');
+  }
+  async function signOut(everywhere) {
+    if (everywhere && !confirm('Sign out of this account in every browser and device?')) return;
+    try {
+      await api(everywhere ? '/auth/logout-all' : '/auth/logout', { method:'POST' });
+      logout(true); show(everywhere ? 'Signed out everywhere.' : 'Signed out.');
+    } catch (error) {
+      if (!token) { show('This session had already ended.'); return; }
+      if (everywhere) { show(`Could not sign out everywhere: ${error.message}`, true); return; }
+      logout(true); show('Signed out in this tab, but the server could not be reached. The session ends within 15 minutes.', true);
+    }
+  }
+  async function changePassword(event) {
+    event.preventDefault();
+    if ($('newPassword').value !== $('repeatPassword').value) { show('The new passwords do not match.', true); return; }
+    $('passwordButton').disabled = true;
+    try {
+      const data = await json('/auth/password', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({current_password:$('currentPassword').value,new_password:$('newPassword').value}) });
+      token = data.access_token; $('passwordForm').reset();
+      await loadActivity(); show('Password changed. Other sessions were signed out.');
+    } catch (error) { show(error.message, true); }
+    finally { $('passwordButton').disabled = false; }
   }
   async function status() {
     try {
@@ -298,7 +320,9 @@
     $('themeToggle').setAttribute('aria-pressed', String(document.body.classList.contains('dark')));
   });
   $('loginForm').addEventListener('submit',login);
-  $('logout').addEventListener('click',() => logout());
+  $('logout').addEventListener('click',() => signOut(false));
+  $('logoutAll').addEventListener('click',() => signOut(true));
+  $('passwordForm').addEventListener('submit',changePassword);
   $('refresh').addEventListener('click',loadDocuments);
   $('searchInput').addEventListener('input',() => {page=0;render();});
   $('sortSelect').addEventListener('change',() => {page=0;render();});

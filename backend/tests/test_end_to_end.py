@@ -229,6 +229,65 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(
             response.headers["x-content-type-options"], "nosniff")
 
+    def me(self, headers):
+        return self.http.get("/auth/me", headers=headers).status_code
+
+    def add_account(self, username):
+        self.setup_vault(username).check_returncode()
+        return self.sign_in(username), self.sign_in(username)
+
+    def test_logout_ends_only_that_session(self):
+        first, second = self.add_account("carol")
+        self.assertEqual(
+            self.http.post("/auth/logout", headers=first).status_code, 204)
+        self.assertEqual((self.me(first), self.me(second)), (401, 200))
+        self.assertEqual(self.http.get(
+            "/documents/private", headers=first).status_code, 401)
+
+    def test_logout_everywhere_leaves_other_users_signed_in(self):
+        first, second = self.add_account("dave")
+        self.assertEqual(self.http.post(
+            "/auth/logout-all", headers=first).status_code, 204)
+        self.assertEqual((self.me(first), self.me(second)), (401, 401))
+        self.assertEqual(self.me(self.alice), 200)
+
+    def test_password_change_ends_old_sessions(self):
+        first, second = self.add_account("erin")
+        new_password = "different horse battery"
+
+        def change(current, new):
+            return self.http.post("/auth/password", headers=first, json={
+                "current_password": current, "new_password": new})
+
+        self.assertEqual(change("wrong", new_password).status_code, 403)
+        for refused in ("short", PASSWORD, "erin has a password"):
+            with self.subTest(new=refused):
+                self.assertEqual(change(PASSWORD, refused).status_code, 422)
+        self.assertEqual(self.me(second), 200)
+
+        response = change(PASSWORD, new_password)
+        self.assertEqual(response.status_code, 200, response.text)
+        fresh = {"Authorization": f"Bearer {response.json()['access_token']}"}
+        self.assertEqual(
+            (self.me(first), self.me(second), self.me(fresh)),
+            (401, 401, 200))
+
+        for password, expected in ((PASSWORD, 401), (new_password, 200)):
+            self.assertEqual(self.http.post("/auth/token", json={
+                "username": "erin", "password": password
+            }).status_code, expected)
+
+        events = self.http.get(
+            "/vault/organize/activity", headers=fresh).json()["events"]
+        self.assertIn(
+            "password_changed", [event["event_type"] for event in events])
+
+    def test_account_actions_need_a_session(self):
+        for path in ("logout", "logout-all", "password"):
+            with self.subTest(path=path):
+                self.assertEqual(self.http.post(
+                    f"/auth/{path}", json={}).status_code, 401)
+
     def test_setup_again_keeps_settings_key_and_data(self):
         files = [self.root / ".env",
                  *(self.root / "runtime/protected-keys").iterdir()]

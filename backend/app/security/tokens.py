@@ -7,7 +7,7 @@ import jwt
 
 ALGORITHM = "HS256"
 ISSUER = "securevault-local"
-TOKEN_LIFETIME_MINUTES = 15
+TOKEN_LIFETIME_SECONDS = 15 * 60
 
 
 def get_token_secret():
@@ -24,13 +24,18 @@ def get_token_secret():
     return secret
 
 
-def create_access_token(user_id, lifetime_seconds=900):
-    """Create a signed, expiring JWT."""
+def create_access_token(
+    user_id,
+    session_id,
+    lifetime_seconds=TOKEN_LIFETIME_SECONDS
+):
+    """Create a signed, expiring JWT tied to a server-side session."""
 
     now = datetime.now(timezone.utc)
 
     payload = {
         "sub": str(user_id),
+        "jti": session_id,
         "iss": ISSUER,
         "iat": now,
         "exp": now + timedelta(seconds=lifetime_seconds)
@@ -44,14 +49,14 @@ def create_access_token(user_id, lifetime_seconds=900):
 
 
 def decode_access_token(token):
-    """Verify a JWT and return its user ID."""
+    """Verify a JWT and return its user ID and session ID."""
 
     payload = jwt.decode(
         token,
         get_token_secret(),
         algorithms=[ALGORITHM],
         issuer=ISSUER,
-        options={"require": ["sub", "iss", "exp"]}
+        options={"require": ["sub", "jti", "iss", "exp"]}
     )
 
     user_id = int(payload["sub"])
@@ -59,4 +64,4 @@ def decode_access_token(token):
     if user_id < 1:
         raise ValueError("Invalid user ID")
 
-    return user_id
+    return user_id, payload["jti"]

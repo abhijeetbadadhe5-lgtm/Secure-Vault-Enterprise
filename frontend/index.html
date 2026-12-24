@@ -18,6 +18,7 @@
       <a class="navitem" href="#uploadSection"><span>↥</span> Upload files</a>
       <a class="navitem" href="#binarySection"><span>▣</span> Binary files</a>
       <a class="navitem" href="#activitySection"><span>◷</span> Activity & security</a>
+      <a class="navitem" href="#accountSection"><span>◉</span> Account</a>
     </nav>
     <div class="sidebarfoot"><div class="shield">✦</div><strong>Protected workspace</strong><p>Encryption and access controls are enforced by your existing backend.</p><small>LOCAL MVP · BATCH 2</small></div>
   </aside>
@@ -57,6 +58,7 @@
           <div id="binaryMessage" class="message" role="status" aria-live="polite"></div>
         </section>
 
+        <section id="accountSection" class="panel login" aria-labelledby="accountHeading"><div><div class="eyebrow">ACCOUNT SECURITY</div><h3 id="accountHeading">Change password</h3><p>Use at least 12 characters. Changing it signs out every other browser and device.</p><button id="logoutAll" class="button danger" type="button">Sign out everywhere</button></div><form id="passwordForm"><label for="currentPassword">Current password</label><input id="currentPassword" type="password" autocomplete="current-password" maxlength="1024" required><label for="newPassword">New password</label><input id="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required><label for="repeatPassword">Repeat new password</label><input id="repeatPassword" type="password" autocomplete="new-password" maxlength="1024" required><button id="passwordButton" class="button primary" type="submit">Change password</button></form></section>
         <section id="activitySection" class="panel activity" aria-labelledby="activityHeading"><div class="sectionrow"><div><div class="eyebrow">THIS BROWSER TAB</div><h3 id="activityHeading">Recent activity</h3><p>Server-observed file events and persistent organization changes in this isolated demo. Best-effort local history, not a tamper-proof compliance audit.</p></div><span class="featuretag">Memory only</span></div><p id="securitySummary" class="scope">Sign in to view security event history.</p><ul id="auditList"><li>Sign in to view activity.</li></ul><p class="fine">Records event type, document ID and timestamp—not document contents, passwords or JWTs.</p><h4>Current-tab feedback</h4><ul id="activityList"><li>No activity yet.</li></ul></section>
       </div>
       <div id="message" class="message" role="status" aria-live="polite"></div>

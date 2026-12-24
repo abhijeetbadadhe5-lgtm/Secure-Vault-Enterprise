@@ -23,6 +23,7 @@ SIDE_DB = BACKEND / 'data' / 'vault_organization.db'
 router = APIRouter(prefix='/vault/organize', tags=['Vault Organization'])
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$')
 EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'document_deleted', 'document_renamed', 'organization_updated',
+          'password_changed', 'signed_out_everywhere',
           'binary_uploaded', 'binary_downloaded', 'binary_deleted'}
 
 
@@ -162,6 +163,8 @@ def observe_actions(app):
         method = request.method.upper()
         event, document = None, None
         if path == '/documents/private' and method == 'POST': event='document_created'
+        elif path == '/auth/password' and method == 'POST': event='password_changed'
+        elif path == '/auth/logout-all' and method == 'POST': event='signed_out_everywhere'
         elif path == '/vault/binary/files' and method == 'POST': event='binary_uploaded'
         elif match := re.fullmatch(r'/vault/binary/files/(\d+)(/download)?',path):
             if match[2] and method=='GET': event='binary_downloaded'
@@ -181,7 +184,7 @@ def observe_actions(app):
             try:
                 authorization=request.headers.get('authorization','')
                 if authorization.startswith('Bearer '):
-                    owner=int(decode_access_token(authorization[7:]))
+                    owner,_=decode_access_token(authorization[7:])
                     if get_user_by_id(owner) is not None:
                         await run_in_threadpool(_insert_event,owner,event,document)
             except Exception:

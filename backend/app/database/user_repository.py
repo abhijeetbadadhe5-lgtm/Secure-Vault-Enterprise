@@ -58,7 +58,11 @@ def authenticate_user(
     password,
     db_path=DATABASE_PATH
 ):
-    """Check the saved account password."""
+    """Check the saved account password.
+
+    The result includes the verified hash for create_session.
+    Never return it in a response.
+    """
 
     initialize_database(db_path)
 
@@ -84,8 +88,46 @@ def authenticate_user(
 
         return {
             "id": row["id"],
-            "username": row["username"]
+            "username": row["username"],
+            "password_hash": row["password_hash"]
         }
+
+
+def change_password(
+    user,
+    new_password,
+    db_path=DATABASE_PATH
+):
+    """Replace the password of a user returned by authenticate_user.
+
+    Ends every session in the same transaction. Returns the new hash, or
+    None if another request changed the password first.
+    """
+
+    check_password_policy(user["username"], new_password)
+
+    if verify_password(user["password_hash"], new_password):
+        raise ValueError("New password must differ from the current one.")
+
+    new_hash = hash_password(new_password)
+
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        cursor = connection.execute(
+            """
+            UPDATE users SET password_hash = ?
+            WHERE id = ? AND password_hash = ?
+            """,
+            (new_hash, user["id"], user["password_hash"])
+        )
+
+        if cursor.rowcount != 1:
+            return None
+
+        connection.execute(
+            "DELETE FROM user_sessions WHERE user_id = ?", (user["id"],)
+        )
+
+    return new_hash
 
 
 def get_user_by_id(user_id, db_path=DATABASE_PATH):

@@ -98,6 +98,7 @@ SecureVault Enterprise is a hands-on implementation project exploring those resp
 - **Windows DPAPI:** a 256-bit KEK is protected for the current Windows user. A protected key file is not a portable substitute for a secure key backup.
 - **Keyed fingerprints:** the database stores HMAC-SHA-256 values, so a copied database cannot be used to test guesses about file content.
 - **Login protection:** 5 failed attempts per account and 20 per client in 15 minutes; new passwords need at least 12 characters. Counters are in memory and reset on restart.
+- **Server-side sessions:** each token belongs to a session that ends on sign-out. Changing the password ends all other sessions.
 - **Browser protections:** the dashboard keeps its access token in tab memory and UI responses set controls such as `Cache-Control: no-store`, `X-Content-Type-Options`, and a Content Security Policy.
 
 ## Security model
@@ -271,6 +272,9 @@ File checks are structural validation, **not antivirus or malware scanning**.
 | GET | `/health` | Application health response | Public |
 | POST | `/auth/token` | Verify credentials and issue a JWT | Credentials required |
 | GET | `/auth/me` | Return the authenticated account identity | Bearer token |
+| POST | `/auth/password` | Change password, end all sessions and return a new token | Bearer token and current password |
+| POST | `/auth/logout` | End the current session | Bearer token |
+| POST | `/auth/logout-all` | End every session of the account | Bearer token |
 | GET / POST | `/documents/private` | List owned document metadata / create a metadata record | Bearer token |
 | GET / PATCH / DELETE | `/documents/private/{document_id}` | Read, rename, or delete an owned document record | Bearer token |
 | POST | `/documents/private/upload/check` | Validate a text upload without storing it | Bearer token |
@@ -296,7 +300,9 @@ This is a local development project. It makes no production-readiness, complianc
 
 - [x] Portable, passphrase-protected key backup with a tested restore procedure
 - [ ] Key rotation
-- [ ] Change password, session revocation and two-factor sign-in
+- [x] Change password, sign-out on the server and sign-out everywhere
+- [ ] Recovery for a forgotten account password
+- [ ] Two-factor sign-in
 - [ ] Administrator and user roles
 - [ ] Trash with restore, and version history
 - [ ] Secure sharing with expiry
