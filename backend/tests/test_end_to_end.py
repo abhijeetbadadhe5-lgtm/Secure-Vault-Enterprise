@@ -498,7 +498,8 @@ class TestEndToEnd(unittest.TestCase):
             self.http.post("/auth/renew", headers=fresh).status_code, 401)
 
     def test_history_check_detects_changes(self):
-        self.create()
+        for _ in range(3):
+            self.create()
         intact = self.run_module("backend.verify_history")
         self.assertEqual(intact.returncode, 0, intact.stderr)
         source = self.root / "backend/data/vault_organization.db"

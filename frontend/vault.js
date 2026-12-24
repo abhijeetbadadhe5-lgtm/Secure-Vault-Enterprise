@@ -127,6 +127,10 @@
     try { await postJson('/vault/shares', { kind, file_id:file.id, username:username.trim(), hours }); await loadShares(); await loadActivity(); show(`${file.filename} is shared with ${username.trim()}.`); }
     catch (error) { show(error.message, true); }
   }
+  async function loadProtection() {
+    try { $('scanNotice').hidden = (await json('/vault/organize/protection')).antivirus_active === true; }
+    catch (_) { $('scanNotice').hidden = false; }
+  }
   async function loadTrash() {
     try {
       const data = await json('/vault/trash');
@@ -232,7 +236,7 @@
       });
       $('password').value = ''; $('loginCode').value = ''; $('codeRow').hidden = true; $('loginPanel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false;
       $('welcome').textContent = owner.username ? `Signed in as ${owner.username}` : 'Authenticated workspace';
-      await status(); await loadDocuments(); await loadActivity(); await loadBinaryFiles(); await loadTwoFactor(); await loadShares(); await loadTrash(); await loadAccounts(); logAction('Signed in successfully'); show('Welcome to your vault.');
+      await status(); await loadDocuments(); await loadActivity(); await loadBinaryFiles(); await loadTwoFactor(); await loadShares(); await loadTrash(); await loadAccounts(); await loadProtection(); logAction('Signed in successfully'); show('Welcome to your vault.');
     } catch (error) { show(error.message, true); }
     finally { $('loginFormButton').disabled = false; }
   }

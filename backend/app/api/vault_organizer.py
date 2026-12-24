@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from backend.app.api.auth import get_current_user
 from backend.app.api.validation import RecordId
 from backend.app.security.history_seal import append_event
+from backend.app.security.malware_scan import antivirus_active
 from backend.app.security.tokens import decode_access_token
 from backend.app.database.user_repository import get_user_by_id
 
@@ -160,6 +161,11 @@ def save_organization(document_id: RecordId, payload: OrganizationUpdate, user=D
             (document_id, folder, json.dumps(tags), int(payload.favorite),datetime.now(timezone.utc).isoformat(timespec='seconds')))
     _insert_event(owner,'organization_updated',document_id)
     return {'id':document_id,'folder':folder,'tags':tags,'favorite':payload.favorite}
+
+
+@router.get('/protection')
+def protection(user=Depends(get_current_user)):
+    return {'antivirus_active': antivirus_active()}
 
 
 @router.get('/activity')

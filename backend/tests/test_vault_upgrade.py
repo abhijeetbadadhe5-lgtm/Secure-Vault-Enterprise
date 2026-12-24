@@ -24,13 +24,15 @@ KEY = "k" * 48
 
 class TestMalwareScan(unittest.TestCase):
     def test_windows_scanner_accepts_clean_content(self):
-        malware_scan.scan(b"an ordinary note", "note.txt")
+        # False on computers without an active antivirus, such as CI.
+        self.assertIn(
+            malware_scan.scan(b"an ordinary note", "note.txt"), (True, False))
 
     def test_detections_and_failures_are_refused(self):
         # Results are simulated: a real test sample in the source would make
         # antivirus software quarantine this file.
         for result, error in (
-            (0, None), (1, None), (0x3FFF, None),
+            (None, None), (0, None), (1, None), (0x3FFF, None),
             (0x4000, malware_scan.MalwareFound),
             (0x8000, malware_scan.MalwareFound),
             (OSError(), malware_scan.ScanUnavailable)
@@ -41,9 +43,26 @@ class TestMalwareScan(unittest.TestCase):
                 malware_scan, "_scan_result", **effect
             ):
                 if error is None:
-                    malware_scan.scan(b"x", "x.txt")
+                    self.assertEqual(
+                        malware_scan.scan(b"x", "x.txt"), result is not None)
                 else:
                     self.assertRaises(error, malware_scan.scan, b"x", "x.txt")
+
+    def test_only_a_missing_antivirus_lets_unscanned_files_through(self):
+        class Library:
+            def AmsiScanBuffer(self, *arguments):
+                return self.status
+
+        library = Library()
+        with patch.object(
+            malware_scan, "_open_session", return_value=(library, None)
+        ):
+            # ctypes returns HRESULT failures as negative numbers.
+            library.status = 0x80070015 - 2**32
+            self.assertFalse(malware_scan.scan(b"x", "x.txt"))
+            library.status = 0x80004005 - 2**32
+            with self.assertRaises(malware_scan.ScanUnavailable):
+                malware_scan.scan(b"x", "x.txt")
 
     def test_flagged_binary_is_never_stored(self):
         with patch.object(

@@ -137,7 +137,7 @@ flowchart TB
 - DPAPI protection is tied to the Windows user and machine context. Plan and test key recovery before moving data to another machine or account.
 - JWT signing secrets must be generated and stored outside source control.
 - SHA-256 alone does not authenticate a file. Use authenticated encryption or a trusted signature when authenticity is required.
-- Malware scanning relies on the antivirus active on the host. Without one, Windows reports every file as clean. No scanner catches everything.
+- Malware scanning relies on the antivirus active on the host. Without one, uploads are accepted unscanned and the dashboard shows a warning. No scanner catches everything.
 - The project has not undergone an independent penetration test or formal cryptographic review.
 
 ## Architecture
@@ -297,7 +297,7 @@ To recover on a new account or computer:
 
 Restore decrypts every file and reports any that do not open. Run `python -m backend.key_backup check` at any time to repeat that test.
 
-Uploads get structural checks and are then scanned in memory through Windows AMSI by the antivirus on the host. If no antivirus is active, **nothing is detected**.
+Uploads get structural checks and are then scanned in memory through Windows AMSI by the antivirus on the host. If no antivirus is active, uploads are **accepted without a scan** and the dashboard says so.
 
 ## API overview
 
