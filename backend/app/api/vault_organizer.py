@@ -10,8 +10,10 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from backend.app.api.auth import get_current_user
+from backend.app.api.validation import RecordId
 from backend.app.security.tokens import decode_access_token
 from backend.app.database.user_repository import get_user_by_id
 
@@ -20,7 +22,8 @@ MAIN_DB = BACKEND / 'data' / 'securevault.db'
 SIDE_DB = BACKEND / 'data' / 'vault_organization.db'
 router = APIRouter(prefix='/vault/organize', tags=['Vault Organization'])
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$')
-EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'document_deleted', 'document_renamed', 'organization_updated'}
+EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'document_deleted', 'document_renamed', 'organization_updated',
+          'binary_uploaded', 'binary_downloaded', 'binary_deleted'}
 
 
 def _connect(path: Path, *, readonly=False):
@@ -121,7 +124,7 @@ def snapshot(user=Depends(get_current_user)):
 
 
 @router.put('/documents/{document_id}')
-def save_organization(document_id: int, payload: OrganizationUpdate, user=Depends(get_current_user)):
+def save_organization(document_id: RecordId, payload: OrganizationUpdate, user=Depends(get_current_user)):
     owner = _owner(user)
     _owned(document_id,owner)
     folder = _validate_label(payload.folder)
@@ -151,12 +154,19 @@ def observe_actions(app):
     @app.middleware('http')
     async def vault_activity_observer(request:Request, call_next):
         response = await call_next(request)
+        response.headers.setdefault('Cache-Control', 'no-store')
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
         if response.status_code < 200 or response.status_code >= 300:
             return response
         path = request.url.path
         method = request.method.upper()
         event, document = None, None
         if path == '/documents/private' and method == 'POST': event='document_created'
+        elif path == '/vault/binary/files' and method == 'POST': event='binary_uploaded'
+        elif match := re.fullmatch(r'/vault/binary/files/(\d+)(/download)?',path):
+            if match[2] and method=='GET': event='binary_downloaded'
+            elif not match[2] and method=='DELETE': event='binary_deleted'
+            document=int(match[1])
         else:
             match = re.fullmatch(r'/documents/(\d+)/encrypted-content',path)
             if match and method in ('POST','GET'):
@@ -173,7 +183,7 @@ def observe_actions(app):
                 if authorization.startswith('Bearer '):
                     owner=int(decode_access_token(authorization[7:]))
                     if get_user_by_id(owner) is not None:
-                        _insert_event(owner,event,document)
+                        await run_in_threadpool(_insert_event,owner,event,document)
             except Exception:
                 # Operational audit errors never break an already successful file operation.
                 pass

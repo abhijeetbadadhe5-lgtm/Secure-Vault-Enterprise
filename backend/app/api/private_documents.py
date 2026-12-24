@@ -22,11 +22,20 @@ from pydantic import BaseModel, Field
 
 import os
 from backend.app.security.vault_lifecycle import (
-    EncryptedRenameBlocked, VaultLifecycleError,
+    CiphertextMissing, EncryptedRenameBlocked, VaultLifecycleError,
     reject_encrypted_rename, delete_owned_document_and_ciphertext,
 )
 
 from backend.app.api.auth import get_current_user
+from backend.app.api.validation import (
+    RecordId,
+    SQLITE_MAX_INTEGER,
+    require_safe_filename
+)
+from backend.app.security.fingerprints import (
+    FingerprintKeyMissing,
+    fingerprint
+)
 
 from backend.app.database.db import DATABASE_PATH
 
@@ -41,7 +50,6 @@ from backend.app.database.owned_document_repository import (
 )
 
 
-from backend.app.services.document_service import inspect_document
 
 
 router = APIRouter(
@@ -58,7 +66,7 @@ def get_private_db_path():
 
 class PrivateDocumentCreate(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
-    content: str = Field(min_length=1, max_length=10000)
+    content: str = Field(min_length=1, max_length=MAX_UPLOAD_BYTES)
 
 
 class PrivateDocumentUpdate(BaseModel):
@@ -71,15 +79,25 @@ def create_private_document(
     user=Depends(get_current_user),
     db_path: Path = Depends(get_private_db_path)
 ):
-    metadata = inspect_document(
-        request.content.encode("utf-8")
-    )
+    filename = require_safe_filename(request.filename)
+    content = request.content.encode("utf-8")
+
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File exceeds the 1 MiB limit"
+        )
+
+    try:
+        content_fingerprint = fingerprint(content)
+    except FingerprintKeyMissing as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
 
     document_id = create_owned_document(
         owner_user_id=user["user_id"],
-        filename=request.filename,
-        size_bytes=metadata["size_bytes"],
-        sha256=metadata["sha256"],
+        filename=filename,
+        size_bytes=len(content),
+        sha256=content_fingerprint,
         db_path=db_path
     )
 
@@ -116,7 +134,7 @@ def list_private_documents(
     user=Depends(get_current_user),
     db_path: Path = Depends(get_private_db_path),
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0)
+    offset: int = Query(default=0, ge=0, le=SQLITE_MAX_INTEGER)
 ):
     """Return one page of documents with pagination details."""
 
@@ -147,7 +165,7 @@ def list_private_documents(
 
 @router.get("/{document_id}")
 def read_private_document(
-    document_id: int,
+    document_id: RecordId,
     user=Depends(get_current_user),
     db_path: Path = Depends(get_private_db_path)
 ):
@@ -168,11 +186,13 @@ def read_private_document(
 
 @router.patch("/{document_id}")
 def rename_private_document(
-    document_id: int,
+    document_id: RecordId,
     request: PrivateDocumentUpdate,
     user=Depends(get_current_user),
     db_path: Path = Depends(get_private_db_path)
 ):
+    require_safe_filename(request.filename)
+
     try:
         reject_encrypted_rename(document_id, user["user_id"], db_path)
     except EncryptedRenameBlocked:
@@ -202,7 +222,8 @@ def rename_private_document(
 
 @router.delete("/{document_id}")
 def remove_private_document(
-    document_id: int,
+    document_id: RecordId,
+    discard_missing: bool = Query(default=False),
     user=Depends(get_current_user),
     db_path: Path = Depends(get_private_db_path)
 ):
@@ -212,7 +233,13 @@ def remove_private_document(
             owner_user_id=user["user_id"],
             db_path=db_path,
             storage_dir=os.environ.get("SECUREVAULT_UPLOAD_STORAGE_DIR"),
+            discard_missing=discard_missing,
         )
+    except CiphertextMissing:
+        raise HTTPException(
+            status_code=409,
+            detail="Encrypted file is missing; confirm to remove the record"
+        ) from None
     except (VaultLifecycleError, ValueError):
         raise HTTPException(status_code=503, detail="Safe document deletion unavailable") from None
 

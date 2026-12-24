@@ -28,6 +28,7 @@ from backend.app.database.user_repository import register_user
 from backend.app.security.encrypted_upload_identity_guard import (
     read_current_process_sid
 )
+from backend.app.security.fingerprints import upgrade_fingerprints
 from backend.app.security.key_wrapping import generate_kek
 from backend.app.security.windows_kek_store import (
     get_protected_key_path,
@@ -163,6 +164,7 @@ def prepare_vault(root=PROJECT_ROOT):
         root / ".env",
         {
             "SECUREVAULT_JWT_SECRET": secrets.token_urlsafe(48),
+            "SECUREVAULT_FINGERPRINT_KEY": secrets.token_urlsafe(48),
             "SECUREVAULT_ENABLE_ENCRYPTED_UPLOAD": "1",
             "SECUREVAULT_UPLOAD_DB_PATH": str(main_db),
             **prepare_storage(root / "runtime", sid),
@@ -177,6 +179,11 @@ def prepare_vault(root=PROJECT_ROOT):
         settings["SECUREVAULT_UPLOAD_KEK_ID"],
         data_dir
     )
+
+    for database in (main_db, data_dir / "vault_binary.db"):
+        upgrade_fingerprints(
+            database, settings["SECUREVAULT_FINGERPRINT_KEY"]
+        )
 
     return main_db, settings
 

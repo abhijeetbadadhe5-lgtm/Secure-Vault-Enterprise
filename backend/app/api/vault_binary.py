@@ -4,7 +4,6 @@ Demonstration only, single process; no change to original metadata or .txt APIs.
 File length <= 5 MiB; image/OOXML checks are structural, not malware scanning.
 """
 from __future__ import annotations
-import hashlib
 import io
 import json
 import os
@@ -19,8 +18,11 @@ from urllib.parse import quote
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from backend.app.api.auth import get_current_user
+from backend.app.api.validation import RecordId, SQLITE_MAX_INTEGER
+from backend.app.security.fingerprints import fingerprint
 from backend.app.security.windows_kek_store import load_protected_kek
 
 API = APIRouter(prefix='/vault/binary', tags=['Encrypted binary documents'])
@@ -156,7 +158,7 @@ def create_binary(*, owner, filename, body):
     storage=secrets.token_hex(16)
     file_path=_cipher_path(storage)
     tmp=file_path.with_name(file_path.name+'.pending')
-    digest=hashlib.sha256(body).hexdigest()
+    digest=fingerprint(body)
     with closing(_open_database(BINARY_DB)) as db:
         try:
             db.execute('BEGIN IMMEDIATE')
@@ -199,7 +201,8 @@ def read_binary(*,owner,file_id):
     aad=_aad(owner,file_id,row['storage_id'],row['filename'])
     dek=AESGCM(_kek()).decrypt(row['wrap_nonce'],row['wrapped_dek'],aad+b'|key')
     data=AESGCM(dek).decrypt(row['nonce'],path.read_bytes(),aad+b'|file')
-    if len(data)!=row['size_bytes'] or hashlib.sha256(data).hexdigest()!=row['sha256']:
+    # AES-GCM has already authenticated the content and its context.
+    if len(data)!=row['size_bytes']:
         raise RuntimeError('Integrity verification failed')
     return row,data
 
@@ -229,7 +232,7 @@ def delete_binary(*,owner,file_id):
 
 
 @API.get('/files')
-def list_files(user=Depends(get_current_user),limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0)):
+def list_files(user=Depends(get_current_user),limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0,le=SQLITE_MAX_INTEGER)):
     owner=_user(user)
     with closing(_open_database(BINARY_DB,readonly=True)) as db:
         count=db.execute("SELECT COUNT(*) FROM binary_documents WHERE owner_id=? AND status='ready'",(owner,)).fetchone()[0]
@@ -247,13 +250,13 @@ async def upload_file(request:Request,filename:str=Query(...),user=Depends(get_c
         total+=len(chunk)
         if total>LIMIT: raise HTTPException(413,'File exceeds 5 MiB limit')
         chunks.append(chunk)
-    try: return create_binary(owner=owner,filename=filename,body=b''.join(chunks))
+    try: return await run_in_threadpool(create_binary,owner=owner,filename=filename,body=b''.join(chunks))
     except ValueError as exc: raise HTTPException(422,str(exc)) from None
     except Exception: raise HTTPException(503,'Encrypted storage temporarily unavailable') from None
 
 
 @API.get('/files/{file_id}/download')
-def download_file(file_id:int,user=Depends(get_current_user)):
+def download_file(file_id:RecordId,user=Depends(get_current_user)):
     owner=_user(user)
     if file_id<=0: raise HTTPException(404,'Document not found')
     try: row,data=read_binary(owner=owner,file_id=file_id)
@@ -264,7 +267,7 @@ def download_file(file_id:int,user=Depends(get_current_user)):
 
 
 @API.delete('/files/{file_id}')
-def delete_file(file_id:int,user=Depends(get_current_user)):
+def delete_file(file_id:RecordId,user=Depends(get_current_user)):
     owner=_user(user)
     if file_id<=0: raise HTTPException(404,'Document not found')
     try: removed=delete_binary(owner=owner,file_id=file_id)

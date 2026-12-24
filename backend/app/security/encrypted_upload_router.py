@@ -6,6 +6,9 @@ from fastapi import (
     Query,
     Request
 )
+from fastapi.concurrency import run_in_threadpool
+
+from backend.app.api.validation import RecordId
 
 from backend.app.security.encrypted_upload_preflight import (
     MAX_PRACTICE_UPLOAD_BYTES
@@ -50,7 +53,7 @@ def create_encrypted_upload_router(
         status_code=201
     )
     async def upload_encrypted_document(
-        document_id: int,
+        document_id: RecordId,
         request: Request,
         filename: str = Query(...),
         authenticated_owner_id: int = Depends(
@@ -116,7 +119,9 @@ def create_encrypted_upload_router(
         # Step 4: Authorize using the trusted
         # identity supplied by the dependency.
         try:
-            result = store_encrypted_upload(
+            # Encryption and disk writes must not block other requests.
+            result = await run_in_threadpool(
+                store_encrypted_upload,
                 db_path=db_path,
                 storage_dir=storage_dir,
                 key_directory=key_directory,

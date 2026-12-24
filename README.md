@@ -227,6 +227,7 @@ Open these local addresses:
 | Setting | Purpose |
 |---|---|
 | `SECUREVAULT_JWT_SECRET` | Signs access tokens |
+| `SECUREVAULT_FINGERPRINT_KEY` | Keys the content fingerprints stored in the database |
 | `SECUREVAULT_ENABLE_ENCRYPTED_UPLOAD` | `1` enables encrypted routes after all checks pass; `0` disables them |
 | `SECUREVAULT_UPLOAD_DB_PATH` | Existing document database |
 | `SECUREVAULT_UPLOAD_STORAGE_DIR` | Encrypted text files |
@@ -234,6 +235,7 @@ Open these local addresses:
 | `SECUREVAULT_UPLOAD_KEK_ID` | Key identifier |
 | `SECUREVAULT_UPLOAD_WINDOWS_SID` | The only Windows account allowed to run encrypted storage |
 | `SECUREVAULT_BINARY_STORAGE_DIR` | Encrypted PDF, Office and image files |
+| `SECUREVAULT_ALLOWED_HOSTS` | Optional; host names the server accepts, default `127.0.0.1,localhost` |
 
 At startup the app checks the paths, folder permissions, Windows account, database and key. If any check fails, it refuses to start.
 

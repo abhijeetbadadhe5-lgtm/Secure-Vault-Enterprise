@@ -1,6 +1,9 @@
 import os
 
 from fastapi import FastAPI, Depends
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from backend.app.api.validation import install_error_handlers
 
 
 
@@ -38,7 +41,18 @@ from backend.app.security.legacy_routes import (
 
 app = FastAPI(
     title="SecureVault Enterprise API",
-    version="0.7.0"
+    version="0.8.0"
+)
+
+install_error_handlers(app)
+
+# Reject other host names, so a website cannot reach this local
+# server through DNS rebinding.
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=os.environ.get(
+        "SECUREVAULT_ALLOWED_HOSTS", "127.0.0.1,localhost"
+    ).split(",")
 )
 
 

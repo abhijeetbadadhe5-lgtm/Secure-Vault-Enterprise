@@ -7,6 +7,7 @@ No raw KEK, wrapped DEK, filesystem path, or plaintext is logged.
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
+from backend.app.api.validation import RecordId
 from backend.app.security.dpapi_document_reader import (
     DocumentRecoveryError,
     read_document_with_dpapi,
@@ -22,7 +23,7 @@ def create_jwt_encrypted_download_router(*, db_path, storage_dir, key_directory)
 
     @router.get("/documents/{document_id}/encrypted-content")
     def download_encrypted_document(
-        document_id: int,
+        document_id: RecordId,
         authenticated_owner_id: int = Depends(get_verified_upload_owner),
     ):
         if type(document_id) is not int or document_id <= 0:

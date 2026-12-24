@@ -36,7 +36,7 @@
     if (!result.ok) {
       let detail = `Request failed (${result.status})`;
       try { const data = await result.json(); if (typeof data.detail === 'string') detail = data.detail; } catch (_) {}
-      throw new Error(detail);
+      const failure = new Error(detail); failure.status = result.status; throw failure;
     }
     return result;
   }
@@ -46,7 +46,7 @@
     $('password').value = ''; $('loginPanel').hidden = false; $('workspace').hidden = true; $('logout').hidden = true;
     $('count').textContent = '—'; $('totalBytes').textContent = '—'; $('visibleCount').textContent = '—';
     $('documents').replaceChildren(); activity.length = 0; $('activityList').replaceChildren();
-    organization = {}; auditEvents = []; $('auditList').replaceChildren(); $('securitySummary').textContent = 'Sign in to view security event history.';
+    organization = {}; auditEvents = []; $('auditList').replaceChildren(); $('binaryList').replaceChildren(); binary.files = []; binary.total = 0; selectBinary(null); updateSelected(null); $('file').value = ''; $('binaryFile').value = ''; $('securitySummary').textContent = 'Sign in to view security event history.';
     if (!silent) show('Signed out.');
   }
   async function status() {
@@ -175,7 +175,12 @@
     if (!confirm(`Permanently delete ${doc.filename} (ID ${doc.id})? This cannot be undone.`)) return;
     control.disabled = true;
     try {
-      await api(`/documents/private/${encodeURIComponent(doc.id)}`, { method:'DELETE' });
+      const path = `/documents/private/${encodeURIComponent(doc.id)}`;
+      try { await api(path, { method:'DELETE' }); }
+      catch (error) {
+        if (error.status !== 409 || !confirm('The encrypted file is missing and cannot be recovered. Remove its record anyway?')) throw error;
+        await api(`${path}?discard_missing=true`, { method:'DELETE' });
+      }
       logAction(`Deleted document ${doc.id}`); await loadDocuments(); show('Document deleted.');
     } catch (error) { show(`Deletion failed: ${error.message}. No automatic retry was attempted.`, true); }
     finally { control.disabled = false; }
@@ -216,8 +221,8 @@
     try {
       busy(true, 'Validating UTF-8 and preparing metadata…');
       const bytes = await file.arrayBuffer();
-      const text = new TextDecoder('utf-8', { fatal:true }).decode(bytes);
-      if (!text || text.length > 10000) throw new Error('Text must contain 1–10,000 characters.');
+      const text = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(bytes);
+      if (!text) throw new Error('The text file is empty.');
       busy(true, 'Creating owned document metadata…');
       const meta = await json('/documents/private', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({filename:file.name,content:text}) });
       createdId = meta.id;
@@ -249,7 +254,7 @@
       const list=$('auditList');list.replaceChildren();
       $('securitySummary').textContent=`${auditEvents.length} recent local events shown · Best-effort server log, not tamper resistant`;
       if (!auditEvents.length) { const li=document.createElement('li');li.textContent='No persistent events yet.';list.append(li); }
-      for(const item of auditEvents){const li=document.createElement('li');const label=document.createElement('span');label.className='auditpill';label.textContent=String(item.event_type).replaceAll('_',' ');const time=document.createElement('time');time.textContent=new Date(item.created_at).toLocaleString();const ref=document.createElement('span');ref.textContent=item.document_id?` · Document ${item.document_id}`:'';li.append(time,label,ref);list.append(li);}
+      for(const item of auditEvents){const li=document.createElement('li');const label=document.createElement('span');label.className='auditpill';label.textContent=String(item.event_type).replaceAll('_',' ');const time=document.createElement('time');time.textContent=new Date(item.created_at).toLocaleString();const ref=document.createElement('span');ref.textContent=item.document_id?` · ${String(item.event_type).startsWith('binary_')?'Binary file':'Document'} ${item.document_id}`:'';li.append(time,label,ref);list.append(li);}
     }catch(error){$('securitySummary').textContent='Audit history could not load: '+error.message;}
   }
   async function saveOrganization(doc, value){
@@ -279,10 +284,7 @@
       try{
         const bytes=await file.arrayBuffer();
         new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-        if(!crypto?.subtle)throw new Error('Browser SHA-256 support is required');
-        const digest=await crypto.subtle.digest('SHA-256',bytes);
-        const hash=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,'0')).join('');
-        if(hash.toLowerCase()!==String(doc.sha256||'').toLowerCase())throw new Error('Resume blocked: SHA-256 does not match metadata');
+        // The server rejects content that does not match the saved fingerprint.
         if(!confirm(`Resume encrypted upload for existing document ID ${doc.id}?`))return;
         await json(`/documents/${encodeURIComponent(doc.id)}/encrypted-content?filename=${encodeURIComponent(doc.filename)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes});
         await loadDocuments();show('Existing metadata record encrypted successfully.');
@@ -337,13 +339,13 @@
         actions.append(button('Download','subtle',async b=>{
           b.disabled=true;
           try {const response=await api(`/vault/binary/files/${encodeURIComponent(doc.id)}/download`);
-               saveBlob(await response.arrayBuffer(),doc.filename);binaryStatus('Binary document downloaded.');}
+               saveBlob(await response.arrayBuffer(),doc.filename);binaryStatus('Binary document downloaded.');await loadActivity();}
           catch(error){binaryStatus(error.message,true);} finally{b.disabled=false;}
         }),button('Delete','danger',async b=>{
           if(!confirm(`Delete encrypted binary document ${doc.filename} (ID ${doc.id})?`))return;
           b.disabled=true;
           try{await api(`/vault/binary/files/${encodeURIComponent(doc.id)}`,{method:'DELETE'});
-              binaryStatus('Binary document deleted.');await loadBinaryFiles();}
+              binaryStatus('Binary document deleted.');await loadBinaryFiles();await loadActivity();}
           catch(error){binaryStatus(error.message+'; do not retry blindly.',true);}finally{b.disabled=false;}
         }));
         li.append(info,actions);list.append(li);
@@ -364,7 +366,7 @@
         method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await file.arrayBuffer()
       });
       binaryStatus('Binary document encrypted successfully.');
-      binary.selected=null;$('binaryFile').value='';selectBinary(null);await loadBinaryFiles();
+      binary.selected=null;$('binaryFile').value='';selectBinary(null);await loadBinaryFiles();await loadActivity();
     } catch(error){binaryStatus('Upload rejected: '+error.message,true);}
     finally{binary.busy=false;$('binaryUpload').disabled=false;}
   }

@@ -20,6 +20,10 @@ class EncryptedRenameBlocked(VaultLifecycleError):
     """Renaming ciphertext-bound filename metadata requires re-encryption."""
 
 
+class CiphertextMissing(VaultLifecycleError):
+    """Storage is available, but this document's encrypted file is gone."""
+
+
 def _verify_ids(document_id, owner_user_id):
     if type(document_id) is not int or document_id <= 0:
         raise ValueError("Invalid document ID")
@@ -83,20 +87,25 @@ def _existing_storage_file(storage_dir, storage_id):
     validate_storage_id(storage_id)
     root_real = root.resolve(strict=True)
     source = root / (storage_id + ".svenc")
+    if not source.exists() and not source.is_symlink():
+        raise CiphertextMissing("Expected encrypted file is missing")
     if not source.is_file() or source.is_symlink():
-        raise VaultLifecycleError("Expected encrypted file is missing")
+        raise VaultLifecycleError("Expected encrypted file is not a regular file")
     if source.resolve(strict=True).parent != root_real:
         raise VaultLifecycleError("Encrypted file escapes configured storage")
     return source
 
 
-def delete_owned_document_and_ciphertext(document_id, owner_user_id, db_path, storage_dir=None):
+def delete_owned_document_and_ciphertext(
+    document_id, owner_user_id, db_path, storage_dir=None, discard_missing=False
+):
     """Remove an owned document and its ciphertext using a reversible stage.
 
     - Ownership check and SQLite mutations are within one IMMEDIATE transaction.
     - If encrypted, first move ciphertext to a same-directory staging file.
     - On SQL failure restore the original ciphertext name.
     - On successful commit remove the staged file.
+    - With discard_missing, remove records whose ciphertext no longer exists.
 
     This is NOT crash-atomic across SQLite and NTFS. A power loss can leave a
     .pending-delete file. Do not treat this as a production-ready delete protocol.
@@ -134,11 +143,16 @@ def delete_owned_document_and_ciphertext(document_id, owner_user_id, db_path, st
                     ).fetchone()
 
                 if key_row is not None:
-                    original = _existing_storage_file(storage_dir, key_row[0])
-                    staged = original.with_name(original.name + ".pending-delete-" + uuid.uuid4().hex)
-                    if staged.exists():
-                        raise VaultLifecycleError("Unable to stage encrypted file")
-                    original.rename(staged)
+                    try:
+                        original = _existing_storage_file(storage_dir, key_row[0])
+                    except CiphertextMissing:
+                        if not discard_missing:
+                            raise
+                    if original is not None:
+                        staged = original.with_name(original.name + ".pending-delete-" + uuid.uuid4().hex)
+                        if staged.exists():
+                            raise VaultLifecycleError("Unable to stage encrypted file")
+                        original.rename(staged)
                     db.execute("DELETE FROM encrypted_document_keys WHERE document_id=?", (document_id,))
 
                 cursor = db.execute(

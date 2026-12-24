@@ -8,6 +8,8 @@ from backend.app.security.encrypted_upload_preflight import (
     prepare_encrypted_upload
 )
 
+from backend.app.security.fingerprints import matches
+
 from backend.app.security.persistent_practice_vault import (
     save_document_with_dpapi
 )
@@ -38,7 +40,7 @@ def _require_directory(directory):
     return path
 
 
-def _get_owned_filename(
+def _get_owned_record(
     db_path,
     document_id,
     authenticated_owner_id
@@ -46,7 +48,7 @@ def _get_owned_filename(
     """
     Check document ownership using SQLite.
 
-    Return the existing document filename.
+    Return the existing filename, size and fingerprint.
 
     This function never creates database records.
     """
@@ -74,7 +76,7 @@ def _get_owned_filename(
 
             row = connection.execute(
                 """
-                SELECT filename
+                SELECT filename, size_bytes, sha256
                 FROM owned_documents
                 WHERE id = ?
                   AND owner_user_id = ?
@@ -95,7 +97,7 @@ def _get_owned_filename(
             "Document not found"
         )
 
-    return row[0]
+    return row
 
 
 def store_encrypted_upload(
@@ -158,7 +160,7 @@ def store_encrypted_upload(
     )
 
     # Step 4: Verify ownership in SQLite.
-    existing_filename = _get_owned_filename(
+    existing_filename, existing_size, existing_fingerprint = _get_owned_record(
         db_path=db_path,
         document_id=document_id,
         authenticated_owner_id=authenticated_owner_id
@@ -169,6 +171,23 @@ def store_encrypted_upload(
     if existing_filename != summary["filename"]:
         raise EncryptedUploadServiceError(
             "Document filename mismatch"
+        )
+
+    # The stored size and fingerprint must describe
+    # the content that is actually encrypted.
+    try:
+        content.decode("utf-8")
+        content_accepted = (
+            b"\x00" not in content
+            and len(content) == existing_size
+            and matches(existing_fingerprint, content)
+        )
+    except (UnicodeDecodeError, RuntimeError):
+        content_accepted = False
+
+    if not content_accepted:
+        raise EncryptedUploadServiceError(
+            "Content does not match the document record"
         )
 
     # Step 5: Use the existing Lesson 49 service.
