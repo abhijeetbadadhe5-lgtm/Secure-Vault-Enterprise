@@ -23,7 +23,7 @@ SIDE_DB = BACKEND / 'data' / 'vault_organization.db'
 router = APIRouter(prefix='/vault/organize', tags=['Vault Organization'])
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$')
 EVENTS = {'document_created', 'encrypted_uploaded', 'encrypted_downloaded', 'document_deleted', 'document_renamed', 'organization_updated',
-          'password_changed', 'signed_out_everywhere',
+          'password_changed', 'signed_out_everywhere', 'password_reset',
           'binary_uploaded', 'binary_downloaded', 'binary_deleted'}
 
 
@@ -87,6 +87,11 @@ def _insert_event(owner, event, document=None):
                    (owner,document,event,datetime.now(timezone.utc).isoformat(timespec='seconds')))
         if event == 'document_deleted' and document is not None:
             db.execute('DELETE FROM document_organization WHERE document_id=?',(document,))
+
+
+def record_event(owner, event):
+    """Add an event from a local command to the activity history."""
+    _insert_event(owner, event)
 
 
 def _validate_label(label):

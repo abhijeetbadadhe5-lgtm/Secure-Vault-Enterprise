@@ -282,6 +282,53 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn(
             "password_changed", [event["event_type"] for event in events])
 
+    def reset_password(self, username, password):
+        return subprocess.run(
+            [sys.executable, "-m", "backend.reset_password",
+             "--username", username],
+            cwd=self.root,
+            env=self.env | {"SECUREVAULT_NEW_PASSWORD": password},
+            capture_output=True, text=True, timeout=60
+        )
+
+    def test_password_reset_keeps_files_and_ends_sessions(self):
+        old_session, _ = self.add_account("frank")
+        content = b"%PDF-1.4 frank %%EOF"
+        file_id = self.http.post(
+            "/vault/binary/files", params={"filename": "f.pdf"},
+            headers=old_session | BINARY, content=content
+        ).json()["id"]
+        new_password = "another horse battery"
+
+        weak = self.reset_password("frank", "short")
+        self.assertNotEqual(weak.returncode, 0)
+        self.assertEqual(self.me(old_session), 200)
+
+        result = self.reset_password("frank", new_password)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(new_password, result.stdout + result.stderr)
+        self.assertEqual(self.me(old_session), 401)
+        self.assertEqual(self.me(self.alice), 200)
+
+        for password, expected in ((PASSWORD, 401), (new_password, 200)):
+            response = self.http.post("/auth/token", json={
+                "username": "frank", "password": password})
+            self.assertEqual(response.status_code, expected)
+
+        fresh = {"Authorization": f"Bearer {response.json()['access_token']}"}
+        self.assertEqual(self.http.get(
+            f"/vault/binary/files/{file_id}/download", headers=fresh
+        ).content, content)
+        events = self.http.get(
+            "/vault/organize/activity", headers=fresh).json()["events"]
+        self.assertIn(
+            "password_reset", [event["event_type"] for event in events])
+
+    def test_password_reset_for_unknown_account_lists_accounts(self):
+        result = self.reset_password("nobody", "another horse battery")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("alice", result.stderr)
+
     def test_account_actions_need_a_session(self):
         for path in ("logout", "logout-all", "password"):
             with self.subTest(path=path):

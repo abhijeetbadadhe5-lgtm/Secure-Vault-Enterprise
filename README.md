@@ -222,6 +222,16 @@ Open these local addresses:
 - Health check: http://127.0.0.1:8766/health
 - Interactive API documentation: http://127.0.0.1:8766/docs
 
+### Forgotten password
+
+On the computer that hosts the vault, run:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m backend.reset_password --username yourname
+~~~
+
+This sets a new password and signs the account out everywhere. Its files stay readable. Anyone who can run commands as the vault's Windows account can do this, so protect that account.
+
 ## Encrypted-storage configuration
 
 `setup_vault` writes these settings to `.env`. Without them, encrypted routes stay disabled.
@@ -301,7 +311,7 @@ This is a local development project. It makes no production-readiness, complianc
 - [x] Portable, passphrase-protected key backup with a tested restore procedure
 - [ ] Key rotation
 - [x] Change password, sign-out on the server and sign-out everywhere
-- [ ] Recovery for a forgotten account password
+- [x] Local reset command for a forgotten account password
 - [ ] Two-factor sign-in
 - [ ] Administrator and user roles
 - [ ] Trash with restore, and version history

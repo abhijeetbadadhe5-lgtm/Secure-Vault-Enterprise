@@ -130,6 +130,47 @@ def change_password(
     return new_hash
 
 
+def list_usernames(db_path=DATABASE_PATH):
+    initialize_database(db_path)
+
+    with closing(sqlite3.connect(db_path)) as connection:
+        return [
+            row[0] for row in connection.execute(
+                "SELECT username FROM users ORDER BY username"
+            )
+        ]
+
+
+def reset_password(username, new_password, db_path=DATABASE_PATH):
+    """Replace a forgotten password and end every session of the account.
+
+    Does not check the old password: only for local administration, never
+    for an HTTP route. Returns the user ID.
+    """
+
+    initialize_database(db_path)
+    check_password_policy(username, new_password)
+    new_hash = hash_password(new_password)
+
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        row = connection.execute(
+            """
+            UPDATE users SET password_hash = ?
+            WHERE username = ? RETURNING id
+            """,
+            (new_hash, username)
+        ).fetchone()
+
+        if row is None:
+            raise ValueError("Account not found.")
+
+        connection.execute(
+            "DELETE FROM user_sessions WHERE user_id = ?", (row[0],)
+        )
+
+        return row[0]
+
+
 def get_user_by_id(user_id, db_path=DATABASE_PATH):
     """Retrieve a user without exposing the password hash."""
 
